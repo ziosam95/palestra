@@ -1,0 +1,1363 @@
+'use strict';
+
+/* ============================================================
+   Allenamenti — registro sport, esercizi, serie, foto e statistiche.
+   Tutti i dati restano sul telefono (IndexedDB).
+   ============================================================ */
+
+const DB_NAME = 'palestra';
+const DB_VERSION = 1;
+const FULL_MAX = 1600;
+const THUMB = 360;
+const GOAL_KEY = 'palestra-goal';
+
+/* ---------- Catalogo iniziale ---------- */
+
+const DEFAULT_SPORTS = [
+  ['palestra', 'Palestra', 'strength'], ['calisthenics', 'Calisthenics', 'strength'],
+  ['tennis', 'Tennis', 'cardio'], ['padel', 'Padel', 'cardio'], ['corsa', 'Corsa', 'cardio'],
+  ['camminata', 'Camminata', 'cardio'], ['bici', 'Bici', 'cardio'], ['nuoto', 'Nuoto', 'cardio'],
+  ['calcio', 'Calcio', 'cardio'], ['yoga', 'Yoga', 'cardio'],
+];
+
+const GROUPS = ['Petto', 'Schiena', 'Gambe', 'Spalle', 'Braccia', 'Addome', 'Corpo libero', 'Altro'];
+// "*" = esercizio a tempo (si segnano i secondi invece delle ripetizioni)
+const DEFAULT_EXERCISES = {
+  'Petto': ['Panca piana con bilanciere', 'Panca inclinata con manubri', 'Distensioni con manubri', 'Croci ai cavi', 'Chest press', 'Pectoral machine'],
+  'Schiena': ['Lat machine', 'Rematore con bilanciere', 'Rematore con manubrio', 'Pulley basso', 'Stacco da terra', 'Pullover ai cavi'],
+  'Gambe': ['Squat con bilanciere', 'Leg press', 'Affondi', 'Leg extension', 'Leg curl', 'Hip thrust', 'Stacco rumeno', 'Calf raise'],
+  'Spalle': ['Lento avanti', 'Shoulder press con manubri', 'Alzate laterali', 'Alzate posteriori', 'Face pull', 'Tirate al mento'],
+  'Braccia': ['Curl con bilanciere', 'Curl con manubri', 'Hammer curl', 'French press', 'Pushdown ai cavi', 'Dip alla panca'],
+  'Addome': ['Crunch', 'Plank*', 'Plank laterale*', 'Leg raise', 'Russian twist', 'Ab wheel', 'Mountain climber'],
+  'Corpo libero': ['Piegamenti', 'Trazioni', 'Trazioni presa inversa', 'Dip alle parallele', 'Australian pull-up', 'Squat a corpo libero',
+    'Pistol squat', 'Burpees', 'Pike push-up', 'Muscle-up', 'Verticale*', 'L-sit*', 'Front lever*', 'Back lever*', 'Hollow body hold*'],
+};
+
+const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/* Colori degli sport: palette categoriale validata, assegnata in ordine fisso.
+   Dal 9° sport in poi: grigio neutro (il nome è sempre scritto accanto). */
+const SERIES_LIGHT = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+const SERIES_DARK = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+const sportColor = (s) => {
+  const i = SPORTS.findIndex((x) => x.id === s.id);
+  return i >= 0 && i < 8 ? (darkMQ.matches ? SERIES_DARK : SERIES_LIGHT)[i] : '#8c8c8c';
+};
+const chartColor = () => (darkMQ.matches ? '#338ced' : '#257de0');
+
+/* ---------- Database ---------- */
+
+let dbPromise;
+function db() {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const r = indexedDB.open(DB_NAME, DB_VERSION);
+      r.onupgradeneeded = (e) => {
+        const d = r.result;
+        if (e.oldVersion < 1) {
+          const sp = d.createObjectStore('sports', { keyPath: 'id' });
+          DEFAULT_SPORTS.forEach(([id, name, kind], order) => sp.put({ id, name, kind, order, builtin: true }));
+          const ex = d.createObjectStore('exercises', { keyPath: 'id' });
+          let order = 0;
+          for (const [group, names] of Object.entries(DEFAULT_EXERCISES)) {
+            for (const raw of names) {
+              const name = raw.replace('*', '');
+              ex.put({ id: slug(name), name, group, mode: raw.endsWith('*') ? 'time' : 'reps', order: order++, builtin: true });
+            }
+          }
+          d.createObjectStore('activities', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
+          d.createObjectStore('photos', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
+        }
+        // Le versioni future aggiungeranno qui le conversioni dei dati (if (e.oldVersion < 2) …)
+      };
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  return dbPromise;
+}
+
+const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function tx(stores, mode, fn) {
+  const d = await db();
+  const t = d.transaction(stores, mode);
+  const done = new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+  const result = fn(t);
+  await done;
+  return result;
+}
+const getOne = (store, key) => tx(store, 'readonly', (t) => req(t.objectStore(store).get(key)));
+const getAll = (store, index, query) => tx(store, 'readonly', (t) => {
+  const s = t.objectStore(store);
+  return req((index ? s.index(index) : s).getAll(query));
+});
+const putRec = (store, val) => tx(store, 'readwrite', (t) => req(t.objectStore(store).put(val)));
+const addRec = (store, val) => tx(store, 'readwrite', (t) => req(t.objectStore(store).add(val)));
+const delRec = (store, key) => tx(store, 'readwrite', (t) => t.objectStore(store).delete(key));
+const count = (store) => tx(store, 'readonly', (t) => req(t.objectStore(store).count()));
+
+function uniqueDates(store, range) {
+  return tx(store, 'readonly', (t) => new Promise((res, rej) => {
+    const out = new Set();
+    const c = t.objectStore(store).index('date').openKeyCursor(range, 'nextunique');
+    c.onsuccess = () => { const cur = c.result; if (!cur) return res(out); out.add(cur.key); cur.continue(); };
+    c.onerror = () => rej(c.error);
+  }));
+}
+
+let SPORTS = [];
+let EXERCISES = [];
+async function loadCatalog() {
+  const [s, e] = await Promise.all([getAll('sports'), getAll('exercises')]);
+  SPORTS = s.sort((a, b) => a.order - b.order);
+  EXERCISES = e.sort((a, b) => a.order - b.order);
+}
+const sportById = (id) => SPORTS.find((s) => s.id === id) || { id, name: 'Sport', kind: 'cardio' };
+const exById = (id) => EXERCISES.find((x) => x.id === id) || { id, name: 'Esercizio', group: 'Altro', mode: 'reps' };
+
+/* ---------- Date e numeri ---------- */
+
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (y, m, d) => `${y}-${pad(m + 1)}-${pad(d)}`;
+const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const toISO = (dt) => iso(dt.getFullYear(), dt.getMonth(), dt.getDate());
+const todayISO = () => toISO(new Date());
+const addDays = (s, n) => { const d = parseISO(s); d.setDate(d.getDate() + n); return toISO(d); };
+const isValidISO = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && toISO(parseISO(s)) === s;
+const mondayOf = (s) => { const d = parseISO(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return toISO(d); };
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const fmtMonth = new Intl.DateTimeFormat('it-IT', { month: 'long', year: 'numeric' });
+const fmtMonthName = new Intl.DateTimeFormat('it-IT', { month: 'long' });
+const fmtLong = new Intl.DateTimeFormat('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const fmtShort = new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'short' });
+const fmtDM = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit' });
+const nf = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const fmtKg = (n) => `${nf.format(n)} kg`;
+const fmtKg0 = (n) => `${Math.round(n).toLocaleString('it-IT', { useGrouping: 'always' })} kg`;
+function fmtMin(min) {
+  if (!min) return '0 min';
+  const hh = Math.floor(min / 60), mm = Math.round(min % 60);
+  return hh ? (mm ? `${hh} h ${mm} min` : `${hh} h`) : `${mm} min`;
+}
+const fmtSecs = (s) => (s >= 60 ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))} min` : `${s} s`);
+const num = (v) => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) && n >= 0 ? n : null; };
+const shortDate = (s) => fmtShort.format(parseISO(s));
+
+/* ---------- Serie e metriche ---------- */
+
+const filled = (sets, mode) => (sets || []).filter((s) => (mode === 'time' ? s.secs > 0 : s.reps > 0));
+
+function summarizeSets(sets, mode) {
+  const f = filled(sets, mode);
+  if (!f.length) return 'nessuna serie compilata';
+  if (mode === 'time') {
+    return f.every((s) => s.secs === f[0].secs) ? `${f.length} × ${fmtSecs(f[0].secs)}` : f.map((s) => fmtSecs(s.secs)).join(', ');
+  }
+  if (f.every((s) => s.reps === f[0].reps && (s.kg || 0) === (f[0].kg || 0))) {
+    return `${f.length} × ${f[0].reps}` + (f[0].kg ? ` · ${fmtKg(f[0].kg)}` : ' rip.');
+  }
+  const anyKg = f.some((s) => s.kg);
+  return f.map((s) => (anyKg ? `${s.reps}×${nf.format(s.kg || 0)}` : `${s.reps}`)).join(', ') + (anyKg ? ' kg' : ' rip.');
+}
+
+function metrics(sets, mode) {
+  const f = filled(sets, mode);
+  if (!f.length) return null;
+  if (mode === 'time') return { kind: 'time', top: Math.max(...f.map((s) => s.secs)), total: f.reduce((a, s) => a + s.secs, 0) };
+  const topKg = Math.max(0, ...f.map((s) => s.kg || 0));
+  return {
+    kind: topKg > 0 ? 'weight' : 'reps',
+    topKg,
+    repsAtTop: Math.max(...f.filter((s) => (s.kg || 0) === topKg).map((s) => s.reps)),
+    topReps: Math.max(...f.map((s) => s.reps)),
+    totalReps: f.reduce((a, s) => a + s.reps, 0),
+    volume: f.reduce((a, s) => a + s.reps * (s.kg || 0), 0),
+  };
+}
+// Punteggio per confrontare due sessioni: prima il peso, poi le ripetizioni.
+function score(m) {
+  if (!m) return -1;
+  if (m.kind === 'time') return m.top * 1000 + m.total;
+  if (m.kind === 'weight') return 1e9 + m.topKg * 1000 + m.repsAtTop;
+  return m.topReps * 1000 + m.totalReps;
+}
+const trend = (cur, prev) => (!prev ? 0 : Math.sign(score(cur) - score(prev)));
+
+function history(all, exId) {
+  const mode = exById(exId).mode;
+  const out = [];
+  for (const a of all) {
+    for (const e of a.entries || []) {
+      if (e.ex !== exId) continue;
+      const m = metrics(e.sets, mode);
+      if (m) out.push({ date: a.date, created: a.created, actId: a.id, sets: e.sets, m });
+    }
+  }
+  return out.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : x.created - y.created));
+}
+function lastBefore(all, exId, act) {
+  const hst = history(all, exId).filter((s) => s.actId !== act.id && (s.date < act.date || (s.date === act.date && s.created < act.created)));
+  return hst[hst.length - 1] || null;
+}
+
+function activitySummary(a) {
+  const sp = sportById(a.sport);
+  const parts = [];
+  if (sp.kind === 'strength') {
+    const ex = (a.entries || []).length;
+    const sets = (a.entries || []).reduce((n, e) => n + filled(e.sets, exById(e.ex).mode).length, 0);
+    const vol = (a.entries || []).reduce((n, e) => n + (metrics(e.sets, exById(e.ex).mode)?.volume || 0), 0);
+    parts.push(ex === 1 ? '1 esercizio' : `${ex} esercizi`, sets === 1 ? '1 serie' : `${sets} serie`);
+    if (vol) parts.push(fmtKg0(vol));
+    if (a.duration) parts.push(fmtMin(a.duration));
+    if (!ex) return 'Tocca per scegliere gli esercizi';
+  } else {
+    if (a.duration) parts.push(fmtMin(a.duration));
+    if (a.effort) parts.push(`sforzo ${a.effort}/5`);
+    if (!parts.length) return 'Tocca per segnare la durata';
+  }
+  return parts.join(' · ');
+}
+const activityVolume = (a) => (a.entries || []).reduce((n, e) => n + (metrics(e.sets, exById(e.ex).mode)?.volume || 0), 0);
+
+/* ---------- DOM ---------- */
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'html') el.innerHTML = v;   // solo icone fisse
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(c));
+  return el;
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, attrs = {}, ...children) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, v);
+  for (const c of children.flat()) if (c != null) el.append(c.nodeType ? c : document.createTextNode(c));
+  return el;
+}
+
+const ICONS = {
+  back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>',
+  stats: '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  camera: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+  gallery: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/><circle cx="16" cy="9" r="1.5"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg>',
+};
+const icon = (name) => h('span', { class: 'icon', 'aria-hidden': 'true', html: ICONS[name] });
+
+let objectURLs = [];
+function blobURL(blob) { const u = URL.createObjectURL(blob); objectURLs.push(u); return u; }
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+function topbar(backHref, title, ...right) {
+  return h('header', { class: 'topbar' },
+    backHref ? h('a', { class: 'iconbtn', href: backHref, 'aria-label': 'Indietro' }, icon('back')) : null,
+    h('h1', { class: backHref ? 'brand small' : 'brand' }, title),
+    h('div', { class: 'topbar-right' }, ...right));
+}
+
+/* ---------- Router ---------- */
+
+const view = document.getElementById('view');
+let leaveHooks = [];
+let routeToken = 0;
+const go = (hash, replace = false) => (replace ? location.replace(hash) : (location.hash = hash));
+
+async function route() {
+  const token = ++routeToken;
+  for (const fn of leaveHooks) { try { await fn(); } catch (e) { console.error(e); } }
+  leaveHooks = [];
+  document.querySelectorAll('.viewer, .sheet-back').forEach((el) => el.remove());
+  const old = objectURLs; objectURLs = [];
+  if (!SPORTS.length) await loadCatalog();
+
+  const hash = location.hash || '#/';
+  let m, screen;
+  try {
+    if (pinConfig() && !unlocked) screen = renderLock();
+    else if ((m = hash.match(/^#\/giorno\/(\d{4}-\d{2}-\d{2})$/)) && isValidISO(m[1])) screen = await renderDay(m[1]);
+    else if ((m = hash.match(/^#\/attivita\/(\d+)\/esercizi$/))) screen = await renderPicker(+m[1]);
+    else if ((m = hash.match(/^#\/attivita\/(\d+)$/))) screen = await renderActivity(+m[1]);
+    else if (hash === '#/statistiche') screen = await renderStats();
+    else if ((m = hash.match(/^#\/esercizio\/([\w-]+)$/))) screen = await renderExercise(m[1]);
+    else if (hash === '#/impostazioni') screen = await renderSettings();
+    else if (hash === '#/pin') screen = renderPinSetup('set');
+    else if (hash === '#/pin/rimuovi') screen = renderPinSetup('remove');
+    else if ((m = hash.match(/^#\/mese\/(\d{4})-(\d{2})$/))) screen = await renderMonth(+m[1], +m[2] - 1);
+    else { const n = new Date(); screen = await renderMonth(n.getFullYear(), n.getMonth()); }
+  } catch (e) {
+    console.error(e);
+    screen = h('section', { class: 'screen' }, topbar('#/', 'Ops'), h('p', {}, 'Qualcosa è andato storto: ' + e.message));
+  }
+  if (token !== routeToken) return;
+  if (!screen) return;              // la schermata ha già reindirizzato altrove
+  view.replaceChildren(screen);
+  old.forEach((u) => URL.revokeObjectURL(u));
+  window.scrollTo(0, 0);
+}
+
+function onSwipe(el, left, right) {
+  let x0, y0, t0;
+  el.addEventListener('touchstart', (e) => {
+    if (e.target.closest('textarea, input, .chart, .viewer, .sheet-back')) { x0 = null; return; }
+    const p = e.changedTouches[0]; x0 = p.clientX; y0 = p.clientY; t0 = Date.now();
+  }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    if (x0 == null) return;
+    const p = e.changedTouches[0]; const dx = p.clientX - x0; const dy = p.clientY - y0;
+    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.8 && Date.now() - t0 < 600) (dx < 0 ? left : right)();
+  }, { passive: true });
+}
+
+/* ---------- Obiettivo settimanale ---------- */
+
+const weeklyGoal = () => Math.min(7, Math.max(1, +localStorage.getItem(GOAL_KEY) || 3));
+function streakWeeks(dates) {
+  // settimane consecutive (fino alla scorsa, più questa se già completata) con obiettivo raggiunto
+  const goal = weeklyGoal();
+  const perWeek = new Map();
+  for (const d of dates) { const w = mondayOf(d); perWeek.set(w, (perWeek.get(w) || 0) + 1); }
+  let w = mondayOf(todayISO());
+  let streak = (perWeek.get(w) || 0) >= goal ? 1 : 0;
+  for (;;) {
+    w = addDays(w, -7);
+    if ((perWeek.get(w) || 0) >= goal) streak++; else break;
+  }
+  return streak;
+}
+
+/* ---------- Schermata: mese ---------- */
+
+async function renderMonth(y, m) {
+  const first = new Date(y, m, 1);
+  const daysIn = new Date(y, m + 1, 0).getDate();
+  const range = IDBKeyRange.bound(iso(y, m, 1), iso(y, m, daysIn));
+  const [acts, photoDates, allDates] = await Promise.all([getAll('activities', 'date', range), uniqueDates('photos', range), uniqueDates('activities')]);
+  const byDate = new Map();
+  for (const a of acts) { if (!byDate.has(a.date)) byDate.set(a.date, []); byDate.get(a.date).push(a); }
+  const today = todayISO();
+  const prev = new Date(y, m - 1, 1), next = new Date(y, m + 1, 1);
+  const monthHash = (d) => `#/mese/${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+
+  const grid = h('div', { class: 'cal' });
+  ['L', 'M', 'M', 'G', 'V', 'S', 'D'].forEach((w) => grid.append(h('div', { class: 'wd', 'aria-hidden': 'true' }, w)));
+  for (let i = 0, lead = (first.getDay() + 6) % 7; i < lead; i++) grid.append(h('div', { class: 'cell empty' }));
+  const usedSports = new Set();
+  for (let d = 1; d <= daysIn; d++) {
+    const date = iso(y, m, d);
+    const list = byDate.get(date) || [];
+    const sports = [...new Set(list.map((a) => a.sport))];
+    sports.forEach((s) => usedSports.add(s));
+    const cls = ['cell'];
+    if (date === today) cls.push('today');
+    if (date > today) cls.push('future');
+    if (list.length) cls.push('active');
+    const label = cap(fmtLong.format(parseISO(date))) + (sports.length ? ': ' + sports.map((s) => sportById(s).name).join(', ') : '') + (photoDates.has(date) ? ', con foto' : '');
+    grid.append(h('a', { class: cls.join(' '), href: `#/giorno/${date}`, 'aria-label': label },
+      h('span', { class: 'num' }, d),
+      photoDates.has(date) ? h('span', { class: 'photo-mark', 'aria-hidden': 'true' }) : null,
+      sports.length ? h('span', { class: 'dots', 'aria-hidden': 'true' },
+        sports.slice(0, 4).map((s) => h('span', { class: 'dot', style: `background:${sportColor(sportById(s))}` }))) : null));
+  }
+
+  // Settimana corrente e serie di settimane
+  const goal = weeklyGoal();
+  const weekStart = mondayOf(today);
+  const thisWeek = [...allDates].filter((d) => d >= weekStart && d <= addDays(weekStart, 6)).length;
+  const streak = streakWeeks(allDates);
+  const week = h('a', { class: 'card week', href: '#/statistiche' },
+    h('div', { class: 'week-row' },
+      h('div', {}, h('div', { class: 'eyebrow' }, 'Questa settimana'),
+        h('div', { class: 'big' }, `${thisWeek} / ${goal}`, h('span', { class: 'muted small' }, ' giorni di allenamento'))),
+      streak ? h('div', { class: 'streak' }, h('strong', {}, streak), h('span', {}, streak === 1 ? 'settimana\ndi fila' : 'settimane\ndi fila')) : null),
+    h('div', { class: 'progress', role: 'img', 'aria-label': `${thisWeek} su ${goal}` },
+      h('span', { style: `width:${Math.min(100, (thisWeek / goal) * 100)}%` })));
+
+  const legend = usedSports.size ? h('div', { class: 'legend' },
+    [...usedSports].map((s) => sportById(s)).sort((a, b) => a.order - b.order)
+      .map((s) => h('span', {}, h('span', { class: 'dot', style: `background:${sportColor(s)}` }), s.name))) : null;
+
+  const screen = h('section', { class: 'screen month' },
+    topbar(null, 'Allenamenti',
+      h('a', { class: 'iconbtn', href: '#/statistiche', 'aria-label': 'Statistiche' }, icon('stats')),
+      h('a', { class: 'iconbtn', href: '#/impostazioni', 'aria-label': 'Impostazioni e backup' }, icon('gear'))),
+    h('div', { class: 'monthnav' },
+      h('button', { class: 'iconbtn', 'aria-label': 'Mese precedente', onclick: () => go(monthHash(prev), true) }, icon('prev')),
+      h('h2', {}, cap(fmtMonth.format(first))),
+      h('button', { class: 'iconbtn', 'aria-label': 'Mese successivo', onclick: () => go(monthHash(next), true) }, icon('next'))),
+    grid,
+    legend || h('p', { class: 'muted center small' }, 'Nessun allenamento in questo mese.'),
+    h('a', { class: 'btn primary wide', href: `#/giorno/${today}` }, 'Allenamento di oggi'),
+    week);
+  onSwipe(screen, () => go(monthHash(next), true), () => go(monthHash(prev), true));
+  return screen;
+}
+
+/* ---------- Schermata: giorno ---------- */
+
+async function renderDay(date) {
+  const [acts, photos] = await Promise.all([getAll('activities', 'date', date), getAll('photos', 'date', date)]);
+  acts.sort((a, b) => a.created - b.created);
+  const isToday = date === todayISO();
+
+  const cards = acts.map((a) => {
+    const sp = sportById(a.sport);
+    const names = (a.entries || []).map((e) => exById(e.ex).name);
+    return h('a', { class: 'card act', href: `#/attivita/${a.id}`, style: `--sport:${sportColor(sp)}` },
+      h('div', { class: 'act-head' }, h('span', { class: 'dot' }), h('strong', {}, sp.name), icon('next')),
+      h('div', { class: 'muted small' }, activitySummary(a)),
+      names.length ? h('div', { class: 'act-ex small' }, names.slice(0, 4).join(' · ') + (names.length > 4 ? ` +${names.length - 4}` : '')) : null,
+      a.note ? h('div', { class: 'act-note small' }, '“' + a.note.slice(0, 120) + (a.note.length > 120 ? '…' : '') + '”') : null);
+  });
+
+  const photoBlock = photoSection(date, photos);
+  const screen = h('section', { class: 'screen day' },
+    h('header', { class: 'topbar' },
+      h('a', { class: 'iconbtn', href: `#/mese/${date.slice(0, 7)}`, 'aria-label': 'Torna al calendario' }, icon('back')),
+      h('div', { class: 'topbar-right' },
+        h('button', { class: 'iconbtn', 'aria-label': 'Giorno precedente', onclick: () => go(`#/giorno/${addDays(date, -1)}`, true) }, icon('prev')),
+        h('button', { class: 'iconbtn', 'aria-label': 'Giorno successivo', onclick: () => go(`#/giorno/${addDays(date, 1)}`, true) }, icon('next')))),
+    h('div', { class: 'dayhead' },
+      h('div', { class: 'eyebrow' }, isToday ? 'Oggi' : date < todayISO() ? 'Allenamento passato' : 'In programma'),
+      h('h1', { class: 'daytitle' }, cap(fmtLong.format(parseISO(date))))),
+    h('div', { class: 'block' },
+      h('h2', {}, 'Attività'),
+      cards.length ? h('div', { class: 'stack' }, cards) : h('p', { class: 'empty-box' }, 'Nessuna attività segnata.'),
+      h('button', { class: 'btn primary wide', onclick: () => openSportChooser(date) }, icon('plus'), cards.length ? 'Aggiungi un\'altra attività' : 'Aggiungi attività')),
+    photoBlock);
+  onSwipe(screen, () => go(`#/giorno/${addDays(date, 1)}`, true), () => go(`#/giorno/${addDays(date, -1)}`, true));
+  return screen;
+}
+
+/* Foglio in basso per scegliere lo sport */
+function openSheet(build) {
+  const close = () => back.remove();
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' });
+  const back = h('div', { class: 'sheet-back', onclick: (e) => { if (e.target === back) close(); } }, sheet);
+  build(sheet, close);
+  document.body.append(back);
+  return close;
+}
+
+function openSportChooser(date) {
+  openSheet((sheet, close) => {
+    const pick = async (s) => {
+      close();
+      const id = await addRec('activities', { date, sport: s.id, duration: null, effort: null, note: '', entries: [], created: Date.now() });
+      go(s.kind === 'strength' ? `#/attivita/${id}/esercizi` : `#/attivita/${id}`);
+    };
+    const chip = (s) => h('button', { class: 'chip', onclick: () => pick(s) },
+      h('span', { class: 'dot', style: `background:${sportColor(s)}` }), s.name);
+    const draw = (formOpen = false) => {
+      const name = h('input', { type: 'text', placeholder: 'Es. Arrampicata, Boxe, Pilates…', maxlength: 40, 'aria-label': 'Nome dello sport' });
+      let kind = 'cardio';
+      const kindBtns = h('div', { class: 'seg' },
+        ['cardio', 'strength'].map((k) => h('button', { class: k === kind ? 'on' : '', type: 'button', onclick: (e) => {
+          kind = k; kindBtns.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget));
+        } }, k === 'cardio' ? 'Segno solo la durata' : 'Scelgo gli esercizi')));
+      sheet.replaceChildren(
+        h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+        h('h2', { class: 'sheet-title' }, 'Che allenamento fai?'),
+        h('p', { class: 'sheet-sub' }, 'Con esercizi e serie'),
+        h('div', { class: 'chips' }, SPORTS.filter((s) => s.kind === 'strength').map(chip)),
+        h('p', { class: 'sheet-sub' }, 'Sport e cardio (solo durata)'),
+        h('div', { class: 'chips' }, SPORTS.filter((s) => s.kind === 'cardio').map(chip)),
+        formOpen
+          ? h('form', { class: 'newform', onsubmit: async (e) => {
+            e.preventDefault();
+            const n = name.value.trim();
+            if (!n) return name.focus();
+            const existing = SPORTS.find((s) => s.name.toLowerCase() === n.toLowerCase());
+            if (existing) return pick(existing);
+            const s = { id: 'sp-' + Date.now(), name: n, kind, order: Math.max(0, ...SPORTS.map((x) => x.order)) + 1, builtin: false };
+            await putRec('sports', s); await loadCatalog(); pick(s);
+          } }, h('label', { class: 'small strong' }, 'Nuovo sport'), name, kindBtns,
+          h('button', { class: 'btn primary wide', type: 'submit' }, 'Salva e aggiungi'))
+          : h('button', { class: 'btn wide ghost', onclick: () => { draw(true); sheet.querySelector('input')?.focus(); } }, icon('plus'), 'Aggiungi un nuovo sport'));
+    };
+    draw();
+  });
+}
+
+/* ---------- Schermata: attività ---------- */
+
+async function renderActivity(id) {
+  const act = await getOne('activities', id);
+  if (!act) { go('#/', true); return null; }
+  const sp = sportById(act.sport);
+  const all = sp.kind === 'strength' ? await getAll('activities') : [];
+  const status = h('span', { class: 'muted small status' });
+
+  let timer = null, dirty = false;
+  const flush = async () => {
+    clearTimeout(timer); timer = null;
+    if (!dirty) return;
+    dirty = false;
+    await putRec('activities', act);
+    status.textContent = 'Salvato';
+  };
+  const changed = () => { dirty = true; status.textContent = 'Salvataggio…'; clearTimeout(timer); timer = setTimeout(flush, 500); };
+  const onHide = () => { if (document.visibilityState === 'hidden') flush(); };
+  document.addEventListener('visibilitychange', onHide);
+  leaveHooks.push(async () => { document.removeEventListener('visibilitychange', onHide); await flush(); });
+
+  // Durata
+  const durInput = h('input', { type: 'text', inputmode: 'numeric', min: 0, max: 1440, placeholder: '—', value: act.duration ?? '', 'aria-label': 'Durata in minuti' });
+  const quick = h('div', { class: 'chips small-chips' });
+  const drawQuick = () => quick.replaceChildren(...[30, 45, 60, 90, 120].map((v) =>
+    h('button', { class: 'chip' + (act.duration === v ? ' on' : ''), onclick: () => { act.duration = v; durInput.value = v; drawQuick(); changed(); } }, fmtMin(v))));
+  durInput.addEventListener('input', () => { act.duration = num(durInput.value); drawQuick(); changed(); });
+  drawQuick();
+  const duration = h('div', { class: 'block' },
+    h('h2', {}, sp.kind === 'strength' ? 'Durata (facoltativa)' : 'Durata'),
+    h('div', { class: 'dur' }, durInput, h('span', { class: 'muted' }, 'minuti')),
+    quick);
+
+  // Sforzo (solo sport aerobici)
+  const EFFORT = ['Leggero', 'Moderato', 'Medio', 'Intenso', 'Massimo'];
+  const effortRow = h('div', { class: 'effort' });
+  const drawEffort = () => effortRow.replaceChildren(...EFFORT.map((label, i) =>
+    h('button', { class: act.effort === i + 1 ? 'on' : '', 'aria-pressed': String(act.effort === i + 1), onclick: () => {
+      act.effort = act.effort === i + 1 ? null : i + 1; drawEffort(); changed();
+    } }, h('strong', {}, i + 1), h('span', {}, label))));
+  drawEffort();
+
+  // Commento
+  const note = h('textarea', { class: 'note', rows: 3, placeholder: 'Com\'è andata? (facoltativo)', 'aria-label': 'Commento' });
+  note.value = act.note || '';
+  note.addEventListener('input', () => { act.note = note.value; changed(); });
+
+  // Esercizi e serie
+  const exWrap = h('div', { class: 'stack' });
+  const drawEntries = () => {
+    exWrap.replaceChildren(...(act.entries || []).map((entry, ei) => {
+      const ex = exById(entry.ex);
+      const timeMode = ex.mode === 'time';
+      const last = lastBefore(all, entry.ex, act);
+      const rows = entry.sets.map((set, si) => h('div', { class: 'setrow' },
+        h('span', { class: 'setn' }, si + 1),
+        timeMode
+          ? h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'numeric', min: 0, value: set.secs ?? '', placeholder: '—', 'aria-label': `Serie ${si + 1}: secondi`,
+            oninput: (e) => { set.secs = num(e.target.value); changed(); } }), h('span', {}, 's'))
+          : [h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'numeric', min: 0, value: set.reps ?? '', placeholder: '—', 'aria-label': `Serie ${si + 1}: ripetizioni`,
+            oninput: (e) => { set.reps = num(e.target.value); changed(); } }), h('span', {}, 'rip.')),
+          h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'decimal', min: 0, step: 'any', value: set.kg != null ? String(set.kg).replace('.', ',') : '', placeholder: '—', 'aria-label': `Serie ${si + 1}: peso in kg`,
+            oninput: (e) => { set.kg = num(e.target.value); changed(); } }), h('span', {}, 'kg'))],
+        h('button', { class: 'iconbtn sm', 'aria-label': `Elimina serie ${si + 1}`, onclick: () => { entry.sets.splice(si, 1); changed(); drawEntries(); } }, icon('close'))));
+      return h('div', { class: 'card exercise' },
+        h('div', { class: 'ex-head' },
+          h('div', {}, h('strong', {}, ex.name), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : ''))),
+          h('button', { class: 'iconbtn sm', 'aria-label': `Togli ${ex.name}`, onclick: () => {
+            if (filled(entry.sets, ex.mode).length && !confirm(`Togliere "${ex.name}" da questo allenamento?`)) return;
+            act.entries.splice(ei, 1); changed(); drawEntries();
+          } }, icon('trash'))),
+        last ? h('p', { class: 'last small' }, `Ultima volta (${shortDate(last.date)}): `, h('strong', {}, summarizeSets(last.sets, ex.mode))) : h('p', { class: 'last small muted' }, 'Prima volta con questo esercizio'),
+        h('div', { class: 'sets' }, rows),
+        h('button', { class: 'btn sm', onclick: () => {
+          const prev = entry.sets[entry.sets.length - 1];
+          entry.sets.push(prev ? { ...prev } : { reps: null, kg: null, secs: null });
+          changed(); drawEntries();
+          exWrap.querySelectorAll('.exercise')[ei]?.querySelector('.setrow:last-child input')?.focus();
+        } }, icon('plus'), 'Serie'));
+    }));
+    if (!(act.entries || []).length) exWrap.append(h('p', { class: 'empty-box' }, 'Nessun esercizio: aggiungine qualcuno.'));
+  };
+  drawEntries();
+
+  const screen = h('section', { class: 'screen activity', style: `--sport:${sportColor(sp)}` },
+    topbar(`#/giorno/${act.date}`, sp.name, status),
+    h('p', { class: 'muted subhead' }, h('span', { class: 'dot' }), cap(fmtLong.format(parseISO(act.date)))),
+    sp.kind === 'strength' ? h('div', { class: 'block' },
+      h('h2', {}, 'Esercizi'),
+      exWrap,
+      h('a', { class: 'btn primary wide', href: `#/attivita/${id}/esercizi` }, icon('plus'), 'Aggiungi esercizi')) : null,
+    duration,
+    sp.kind === 'cardio' ? h('div', { class: 'block' }, h('h2', {}, 'Sforzo (facoltativo)'), effortRow) : null,
+    h('div', { class: 'block' }, h('h2', {}, 'Commento (facoltativo)'), note),
+    h('button', { class: 'btn danger wide', onclick: async () => {
+      if (!confirm(`Eliminare questa attività (${sp.name})?`)) return;
+      dirty = false; await delRec('activities', id); toast('Attività eliminata'); go(`#/giorno/${act.date}`, true);
+    } }, icon('trash'), 'Elimina attività'));
+  return screen;
+}
+
+/* ---------- Schermata: scelta esercizi ---------- */
+
+async function renderPicker(id) {
+  const act = await getOne('activities', id);
+  if (!act) { go('#/', true); return null; }
+  const sp = sportById(act.sport);
+  const all = await getAll('activities');
+  const inAct = new Set((act.entries || []).map((e) => e.ex));
+  const selected = new Set();
+  let query = '';
+
+  // Usati di recente (più recenti prima)
+  const lastUse = new Map();
+  for (const a of all) for (const e of a.entries || []) {
+    const k = a.date + String(a.created).padStart(15, '0');
+    if (a.id !== id && (!lastUse.has(e.ex) || lastUse.get(e.ex) < k)) lastUse.set(e.ex, k);
+  }
+  const recent = [...lastUse.entries()].sort((a, b) => (a[1] < b[1] ? 1 : -1)).slice(0, 6).map(([ex]) => ex).filter((ex) => EXERCISES.some((x) => x.id === ex));
+
+  const groupOrder = sp.id === 'calisthenics' ? ['Corpo libero', ...GROUPS.filter((g) => g !== 'Corpo libero')] : GROUPS;
+  const list = h('div', { class: 'picklist' });
+  const confirmBtn = h('button', { class: 'btn primary wide', disabled: true, onclick: async () => {
+    for (const exId of selected) {
+      const last = lastBefore(all, exId, act);
+      const sets = last ? last.sets.map((s) => ({ reps: s.reps ?? null, kg: s.kg ?? null, secs: s.secs ?? null })) : [{ reps: null, kg: null, secs: null }];
+      act.entries.push({ ex: exId, sets });
+    }
+    await putRec('activities', act);
+    go(`#/attivita/${id}`, true);
+  } }, 'Scegli gli esercizi');
+  const drawConfirm = () => {
+    confirmBtn.disabled = !selected.size;
+    confirmBtn.textContent = selected.size ? (selected.size === 1 ? 'Aggiungi 1 esercizio' : `Aggiungi ${selected.size} esercizi`) : 'Scegli gli esercizi';
+  };
+
+  const item = (ex) => {
+    const already = inAct.has(ex.id);
+    const on = selected.has(ex.id);
+    return h('button', { class: 'pick' + (on ? ' on' : '') + (already ? ' done' : ''), disabled: already, 'aria-pressed': String(on), onclick: () => {
+      if (on) selected.delete(ex.id); else selected.add(ex.id);
+      draw(); drawConfirm();
+    } },
+    h('span', { class: 'box', 'aria-hidden': 'true' }, on || already ? icon('check') : null),
+    h('span', { class: 'pick-name' }, ex.name, ex.mode === 'time' ? h('span', { class: 'tag' }, 'a tempo') : null, !ex.builtin ? h('span', { class: 'tag' }, 'tuo') : null),
+    already ? h('span', { class: 'muted small' }, 'già aggiunto') : null);
+  };
+
+  const draw = () => {
+    const q = query.trim().toLowerCase();
+    const match = (ex) => !q || ex.name.toLowerCase().includes(q) || ex.group.toLowerCase().includes(q);
+    const parts = [];
+    if (!q && recent.length) parts.push(h('h3', {}, 'Usati di recente'), recent.map(exById).map(item));
+    for (const g of groupOrder) {
+      const items = EXERCISES.filter((ex) => ex.group === g && match(ex));
+      if (items.length) parts.push(h('h3', {}, g), items.map(item));
+    }
+    if (q && !EXERCISES.some(match)) parts.push(h('p', { class: 'empty-box' }, `Nessun esercizio trovato per "${query.trim()}".`));
+    list.replaceChildren(...parts.flat());
+  };
+
+  // Nuovo esercizio
+  const formBox = h('div');
+  const drawForm = (open) => {
+    if (!open) {
+      formBox.replaceChildren(h('button', { class: 'btn wide ghost', onclick: () => { drawForm(true); formBox.querySelector('input').focus(); } }, icon('plus'), 'Aggiungi nuovo esercizio'));
+      return;
+    }
+    const name = h('input', { type: 'text', maxlength: 50, placeholder: 'Nome dell\'esercizio', value: query.trim(), 'aria-label': 'Nome dell\'esercizio' });
+    const group = h('select', { 'aria-label': 'Gruppo muscolare' }, GROUPS.map((g) => h('option', { value: g }, g)));
+    group.value = sp.id === 'calisthenics' ? 'Corpo libero' : 'Altro';
+    let mode = 'reps';
+    const modeSeg = h('div', { class: 'seg' }, [['reps', 'Ripetizioni e peso'], ['time', 'A tempo (secondi)']].map(([k, label]) =>
+      h('button', { type: 'button', class: k === mode ? 'on' : '', onclick: (e) => { mode = k; modeSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, label)));
+    formBox.replaceChildren(h('form', { class: 'card newform', onsubmit: async (e) => {
+      e.preventDefault();
+      const n = name.value.trim();
+      if (!n) return name.focus();
+      let ex = EXERCISES.find((x) => x.name.toLowerCase() === n.toLowerCase());
+      if (!ex) {
+        ex = { id: 'ex-' + Date.now(), name: n, group: group.value, mode, order: Math.max(0, ...EXERCISES.map((x) => x.order)) + 1, builtin: false };
+        await putRec('exercises', ex); await loadCatalog();
+        toast(`"${n}" aggiunto alla lista`);
+      }
+      if (!inAct.has(ex.id)) selected.add(ex.id);
+      query = ''; search.value = '';
+      drawForm(false); draw(); drawConfirm();
+    } },
+    h('label', { class: 'small strong' }, 'Nuovo esercizio'), name,
+    h('label', { class: 'small muted' }, 'Gruppo'), group,
+    h('label', { class: 'small muted' }, 'Come lo misuri'), modeSeg,
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => drawForm(false) }, 'Annulla'), h('button', { type: 'submit', class: 'btn primary' }, 'Salva'))));
+  };
+  drawForm(false);
+
+  const search = h('input', { type: 'search', placeholder: 'Cerca esercizio…', 'aria-label': 'Cerca esercizio', oninput: (e) => { query = e.target.value; draw(); } });
+  draw();
+  return h('section', { class: 'screen picker' },
+    topbar(`#/attivita/${id}`, 'Scegli gli esercizi'),
+    h('p', { class: 'muted subhead' }, `${sp.name} · ${shortDate(act.date)} · tocca quelli che farai`),
+    h('label', { class: 'search' }, icon('search'), search),
+    formBox,
+    list,
+    h('div', { class: 'sticky-bottom' }, confirmBtn));
+}
+
+/* ---------- Foto ---------- */
+
+function photoSection(date, photos) {
+  const list = photos.slice();
+  const grid = h('div', { class: 'photos' });
+  const drawPhotos = () => {
+    grid.replaceChildren(...list.map((p, i) => h('button', { class: 'thumb', 'aria-label': `Apri foto ${i + 1}`, onclick: () => openViewer(list, i, (removed) => {
+      list.splice(list.indexOf(removed), 1); drawPhotos();
+    }) }, h('img', { src: blobURL(p.thumb), alt: '' }))));
+    grid.classList.toggle('none', !list.length);
+  };
+  drawPhotos();
+  const busy = h('p', { class: 'muted small', hidden: true }, 'Sto preparando le foto…');
+  const handle = async (files) => {
+    if (!files?.length) return;
+    busy.hidden = false;
+    let ok = 0;
+    for (const file of files) {
+      try {
+        const { full, thumb } = await processImage(file);
+        const rec = { date, full, thumb, created: Date.now() };
+        rec.id = await addRec('photos', rec);
+        list.push(rec); ok++; drawPhotos();
+      } catch (e) { console.error(e); toast('Una foto non è stata letta: formato non supportato?'); }
+    }
+    busy.hidden = true;
+    if (ok) toast(ok === 1 ? 'Foto aggiunta' : `${ok} foto aggiunte`);
+  };
+  const cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: (e) => { handle([...e.target.files]); e.target.value = ''; } });
+  const gal = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => { handle([...e.target.files]); e.target.value = ''; } });
+  return h('div', { class: 'block' },
+    h('h2', {}, 'Foto dell\'allenamento'),
+    grid, busy,
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: () => { pickingFiles = true; cam.click(); } }, icon('camera'), 'Scatta'),
+      h('button', { class: 'btn', onclick: () => { pickingFiles = true; gal.click(); } }, icon('gallery'), 'Dalla galleria')),
+    cam, gal);
+}
+
+function openViewer(list, index, onDelete) {
+  let i = index;
+  const img = h('img', { alt: '' });
+  const counter = h('span', { class: 'small' });
+  const show = () => { img.src = blobURL(list[i].full); counter.textContent = `${i + 1} / ${list.length}`; };
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
+  const step = (d) => { if (list.length > 1) { i = (i + d + list.length) % list.length; show(); } };
+  const onKey = (e) => { if (e.key === 'Escape') close(); if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
+  const overlay = h('div', { class: 'viewer', role: 'dialog', 'aria-label': 'Foto' },
+    h('div', { class: 'viewer-bar' },
+      h('button', { class: 'iconbtn light', 'aria-label': 'Chiudi', onclick: close }, icon('close')),
+      counter,
+      h('button', { class: 'iconbtn light', 'aria-label': 'Elimina foto', onclick: async () => {
+        if (!confirm('Eliminare questa foto?')) return;
+        const removed = list[i];
+        await delRec('photos', removed.id);
+        close(); onDelete(removed); toast('Foto eliminata');
+      } }, icon('trash'))),
+    img,
+    list.length > 1 ? h('button', { class: 'viewer-nav left', 'aria-label': 'Foto precedente', onclick: () => step(-1) }, icon('prev')) : null,
+    list.length > 1 ? h('button', { class: 'viewer-nav right', 'aria-label': 'Foto successiva', onclick: () => step(1) }, icon('next')) : null);
+  let x0 = null;
+  overlay.addEventListener('touchstart', (e) => { x0 = e.changedTouches[0].clientX; }, { passive: true });
+  overlay.addEventListener('touchend', (e) => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); x0 = null; }, { passive: true });
+  document.addEventListener('keydown', onKey);
+  document.body.append(overlay);
+  show();
+}
+
+async function decode(file) {
+  try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch {
+    const url = URL.createObjectURL(file);
+    try { const img = new Image(); img.src = url; await img.decode(); return img; } finally { URL.revokeObjectURL(url); }
+  }
+}
+const canvasBlob = (c, q) => new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('toBlob'))), 'image/jpeg', q));
+async function processImage(file) {
+  const src = await decode(file);
+  const w = src.width, hgt = src.height;
+  const s = Math.min(1, FULL_MAX / Math.max(w, hgt));
+  const c1 = document.createElement('canvas');
+  c1.width = Math.round(w * s); c1.height = Math.round(hgt * s);
+  c1.getContext('2d').drawImage(src, 0, 0, c1.width, c1.height);
+  const full = await canvasBlob(c1, 0.82);
+  const side = Math.min(w, hgt);
+  const c2 = document.createElement('canvas');
+  c2.width = c2.height = THUMB;
+  c2.getContext('2d').drawImage(src, (w - side) / 2, (hgt - side) / 2, side, side, 0, 0, THUMB, THUMB);
+  const thumb = await canvasBlob(c2, 0.75);
+  src.close?.();
+  return { full, thumb };
+}
+
+/* ---------- Grafici (SVG, con tooltip al tocco) ---------- */
+
+function niceScale(min, max, ticks = 4) {
+  if (min === max) { const d = Math.abs(min) * 0.1 || 1; min -= d; max += d; }
+  const raw = (max - min) / ticks;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((s) => s >= raw);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+  const out = [];
+  for (let v = lo; v <= hi + step / 2; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+
+function tooltipLayer(wrap) {
+  const tip = h('div', { class: 'tip', hidden: true });
+  wrap.append(tip);
+  return {
+    show(xPct, yPct, html) { tip.innerHTML = ''; tip.append(...html); tip.hidden = false; tip.style.left = `${Math.min(80, Math.max(20, xPct))}%`; tip.style.top = `${yPct}%`; },
+    hide() { tip.hidden = true; },
+  };
+}
+
+/** points: [{ x: ms, y: number, date, text }] — una serie, asse unico */
+function lineChart(points, unit) {
+  const W = 340, H = 190, L = 40, R = 14, T = 14, B = 26;
+  const wrap = h('div', { class: 'chart' });
+  if (!points.length) { wrap.append(h('p', { class: 'empty-box' }, 'Ancora nessun dato.')); return wrap; }
+  const ticks = niceScale(Math.min(...points.map((p) => p.y)), Math.max(...points.map((p) => p.y)));
+  const y0 = Math.max(0, ticks[0]) === ticks[0] ? ticks[0] : 0, y1 = ticks[ticks.length - 1];
+  let x0 = points[0].x, x1 = points[points.length - 1].x;
+  if (x0 === x1) { x0 -= 86400000 * 3; x1 += 86400000 * 3; }
+  const X = (v) => L + ((v - x0) / (x1 - x0)) * (W - L - R);
+  const Y = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const color = chartColor();
+  const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Andamento: da ${nf.format(points[0].y)} a ${nf.format(points[points.length - 1].y)} ${unit}` });
+  for (const t of ticks.filter((t) => t >= y0)) {
+    svg.append(sv('line', { x1: L, x2: W - R, y1: Y(t), y2: Y(t), class: 'grid' }),
+      sv('text', { x: L - 6, y: Y(t) + 4, 'text-anchor': 'end', class: 'axis' }, nf.format(t)));
+  }
+  svg.append(sv('text', { x: L, y: H - 6, class: 'axis' }, fmtDM.format(parseISO(points[0].date))));
+  if (points.length > 1) svg.append(sv('text', { x: W - R, y: H - 6, 'text-anchor': 'end', class: 'axis' }, fmtDM.format(parseISO(points[points.length - 1].date))));
+  if (points.length > 1) {
+    svg.append(sv('path', { d: points.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(''), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  }
+  const showDots = points.length <= 24;
+  points.forEach((p, i) => {
+    if (showDots || i === points.length - 1) svg.append(sv('circle', { cx: X(p.x), cy: Y(p.y), r: 4, fill: color, class: 'ring' }));
+  });
+  const cross = sv('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
+  const hot = sv('circle', { r: 6, fill: color, class: 'ring', visibility: 'hidden' });
+  svg.append(cross, hot);
+  const hit = sv('rect', { x: L, y: 0, width: W - L - R, height: H, fill: 'transparent' });
+  svg.append(hit);
+  wrap.append(svg);
+  const tip = tooltipLayer(wrap);
+  const pick = (e) => {
+    const r = svg.getBoundingClientRect();
+    const vx = ((e.clientX - r.left) / r.width) * W;
+    let best = points[0];
+    for (const p of points) if (Math.abs(X(p.x) - vx) < Math.abs(X(best.x) - vx)) best = p;
+    cross.setAttribute('x1', X(best.x)); cross.setAttribute('x2', X(best.x)); cross.setAttribute('visibility', 'visible');
+    hot.setAttribute('cx', X(best.x)); hot.setAttribute('cy', Y(best.y)); hot.setAttribute('visibility', 'visible');
+    tip.show((X(best.x) / W) * 100, (Y(best.y) / H) * 100, [h('strong', {}, best.text), h('span', {}, shortDate(best.date))]);
+  };
+  hit.addEventListener('pointermove', pick);
+  hit.addEventListener('pointerdown', pick);
+  hit.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { tip.hide(); cross.setAttribute('visibility', 'hidden'); hot.setAttribute('visibility', 'hidden'); } });
+  return wrap;
+}
+
+/** weeks: [{ start, count }] — giorni di allenamento per settimana, con linea obiettivo */
+function weekChart(weeks, goal) {
+  const W = 340, H = 160, L = 22, R = 8, T = 16, B = 24;
+  const wrap = h('div', { class: 'chart' });
+  const max = 7;
+  const Y = (v) => T + (1 - v / max) * (H - T - B);
+  const slot = (W - L - R) / weeks.length;
+  const bw = Math.max(6, slot - 6);
+  const color = chartColor();
+  const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Giorni di allenamento nelle ultime ${weeks.length} settimane` });
+  for (const t of [0, 7]) svg.append(sv('line', { x1: L, x2: W - R, y1: Y(t), y2: Y(t), class: 'grid' }), sv('text', { x: L - 6, y: Y(t) + 4, 'text-anchor': 'end', class: 'axis' }, t));
+  const tip = tooltipLayer(wrap);
+  weeks.forEach((w, i) => {
+    const x = L + i * slot + (slot - bw) / 2;
+    if (w.count > 0) {
+      const top = Y(w.count), base = Y(0), r = Math.min(4, (base - top) / 2);
+      svg.append(sv('path', { d: `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z`, fill: color }));
+    }
+    if (i === 0 || i === weeks.length - 1 || i === Math.floor(weeks.length / 2)) {
+      svg.append(sv('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', class: 'axis' }, fmtDM.format(parseISO(w.start))));
+    }
+    const hit = sv('rect', { x: L + i * slot, y: 0, width: slot, height: H - B, fill: 'transparent' });
+    const showTip = () => tip.show(((x + bw / 2) / W) * 100, (Y(Math.max(w.count, 1)) / H) * 100,
+      [h('strong', {}, w.count === 1 ? '1 giorno' : `${w.count} giorni`), h('span', {}, `settimana del ${shortDate(w.start)}`)]);
+    hit.addEventListener('pointerenter', showTip);
+    hit.addEventListener('pointerdown', showTip);
+    svg.append(hit);
+  });
+  svg.append(sv('line', { x1: L, x2: W - R, y1: Y(goal), y2: Y(goal), class: 'goal' }),
+    sv('text', { x: W - R, y: Y(goal) - 5, 'text-anchor': 'end', class: 'axis strong' }, `obiettivo ${goal}`));
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') tip.hide(); });
+  wrap.append(svg);
+  return wrap;
+}
+
+/* ---------- Schermata: statistiche ---------- */
+
+function deltaBadge(cur, prev, { pct = false, label }) {
+  if (!prev && !cur) return h('span', { class: 'delta flat' }, '—');
+  if (!prev) return h('span', { class: 'delta up' }, '▲ ', 'nuovo');
+  const diff = cur - prev;
+  if (Math.abs(diff) < 1e-9) return h('span', { class: 'delta flat' }, '= ', `come ${label}`);
+  const txt = pct ? `${Math.round((diff / prev) * 100)}%` : nf.format(Math.abs(diff));
+  return h('span', { class: 'delta ' + (diff > 0 ? 'up' : 'down') }, diff > 0 ? '▲ ' : '▼ ', pct ? (diff > 0 ? '+' : '') + txt : `${diff > 0 ? '+' : '−'}${txt}`, ` vs ${label}`);
+}
+
+async function renderStats() {
+  const all = await getAll('activities');
+  const now = new Date();
+  const curKey = toISO(now).slice(0, 7);
+  const prevD = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const prevKey = toISO(prevD).slice(0, 7);
+  // confronto equo: dal 1 a oggi, contro gli stessi giorni del mese prima
+  const dayN = now.getDate();
+  const prevLabel = `1–${Math.min(dayN, new Date(prevD.getFullYear(), prevD.getMonth() + 1, 0).getDate())} ${fmtMonthName.format(prevD).slice(0, 3)}`;
+  const monthStats = (key) => {
+    const list = all.filter((a) => a.date.startsWith(key) && +a.date.slice(8) <= dayN);
+    return {
+      list,
+      days: new Set(list.map((a) => a.date)).size,
+      minutes: list.reduce((n, a) => n + (a.duration || 0), 0),
+      volume: list.reduce((n, a) => n + activityVolume(a), 0),
+    };
+  };
+  const cur = monthStats(curKey), prev = monthStats(prevKey);
+  cur.list = all.filter((a) => a.date.startsWith(curKey));
+
+  const tiles = h('div', { class: 'tiles' },
+    h('div', { class: 'tile' }, h('span', { class: 'tile-label' }, 'Giorni di allenamento'), h('strong', {}, cur.days), deltaBadge(cur.days, prev.days, { label: prevLabel })),
+    h('div', { class: 'tile' }, h('span', { class: 'tile-label' }, 'Tempo totale'), h('strong', {}, fmtMin(cur.minutes)), deltaBadge(cur.minutes, prev.minutes, { pct: true, label: prevLabel })),
+    h('div', { class: 'tile wide' }, h('span', { class: 'tile-label' }, 'Peso sollevato (serie × rip. × kg)'), h('strong', {}, fmtKg0(cur.volume)), deltaBadge(cur.volume, prev.volume, { pct: true, label: prevLabel })));
+
+  // Ultime 12 settimane
+  const dates = new Set(all.map((a) => a.date));
+  const weeks = [];
+  for (let i = 11, w0 = mondayOf(todayISO()); i >= 0; i--) {
+    const start = addDays(w0, -7 * i);
+    let c = 0;
+    for (let k = 0; k < 7; k++) if (dates.has(addDays(start, k))) c++;
+    weeks.push({ start, count: c });
+  }
+  const streak = streakWeeks(dates);
+
+  // Sport di questo mese
+  const bySport = new Map();
+  for (const a of cur.list) {
+    const s = bySport.get(a.sport) || { n: 0, min: 0 };
+    s.n++; s.min += a.duration || 0; bySport.set(a.sport, s);
+  }
+  const maxN = Math.max(1, ...[...bySport.values()].map((s) => s.n));
+  const sportRows = [...bySport.entries()].sort((a, b) => b[1].n - a[1].n).map(([id, s]) => {
+    const sp = sportById(id);
+    return h('div', { class: 'srow' },
+      h('div', { class: 'srow-head' }, h('span', { class: 'dot', style: `background:${sportColor(sp)}` }), h('span', {}, sp.name),
+        h('span', { class: 'muted small' }, (s.n === 1 ? '1 volta' : `${s.n} volte`) + (s.min ? ` · ${fmtMin(s.min)}` : ''))),
+      h('div', { class: 'sbar' }, h('span', { style: `width:${(s.n / maxN) * 100}%;background:${sportColor(sp)}` })));
+  });
+
+  // Esercizi: ultimo risultato e tendenza
+  const exIds = new Set();
+  for (const a of all) for (const e of a.entries || []) exIds.add(e.ex);
+  const exRows = [...exIds].map((exId) => {
+    const hst = history(all, exId);
+    if (!hst.length) return null;
+    const last = hst[hst.length - 1], before = hst[hst.length - 2];
+    const isPR = hst.length > 1 && hst.slice(0, -1).every((s) => score(last.m) > score(s.m));
+    return { exId, last, t: trend(last.m, before?.m), isPR, n: hst.length };
+  }).filter(Boolean).sort((a, b) => (a.last.date < b.last.date ? 1 : -1));
+  const trendEl = (t, hasPrev) => (!hasPrev ? h('span', { class: 'delta flat' }, 'nuovo')
+    : t > 0 ? h('span', { class: 'delta up' }, '▲ meglio') : t < 0 ? h('span', { class: 'delta down' }, '▼ peggio') : h('span', { class: 'delta flat' }, '= uguale'));
+
+  return h('section', { class: 'screen stats' },
+    topbar('#/', 'Statistiche'),
+    h('h2', { class: 'sec' }, cap(fmtMonth.format(now))),
+    tiles,
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Giorni di allenamento a settimana'),
+        streak ? h('span', { class: 'muted small' }, `${streak} ${streak === 1 ? 'settimana' : 'settimane'} di fila`) : null),
+      weekChart(weeks, weeklyGoal()),
+      h('p', { class: 'muted small' }, 'Ultime 12 settimane. Tocca una barra per il dettaglio.')),
+    h('div', { class: 'card' },
+      h('h2', {}, 'Sport di questo mese'),
+      sportRows.length ? sportRows : h('p', { class: 'muted small' }, 'Nessuna attività questo mese.')),
+    h('div', { class: 'card' },
+      h('h2', {}, 'Esercizi'),
+      h('p', { class: 'muted small' }, 'Ultima sessione confrontata con la precedente. Tocca per il grafico.'),
+      exRows.length ? h('div', { class: 'exlist' }, exRows.map((r) => {
+        const ex = exById(r.exId);
+        return h('a', { class: 'exrow', href: `#/esercizio/${r.exId}` },
+          h('div', {}, h('strong', {}, ex.name, r.isPR ? h('span', { class: 'tag pr' }, 'record') : null),
+            h('div', { class: 'muted small' }, `${shortDate(r.last.date)} · ${summarizeSets(r.last.sets, ex.mode)}`)),
+          trendEl(r.t, r.n > 1));
+      })) : h('p', { class: 'muted small' }, 'Quando segnerai le serie in palestra o calisthenics, qui vedrai i progressi.')));
+}
+
+async function renderExercise(exId) {
+  const ex = exById(exId);
+  const all = await getAll('activities');
+  const hst = history(all, exId);
+  const kind = hst.some((s) => s.m.kind === 'weight') ? 'weight' : ex.mode === 'time' ? 'time' : 'reps';
+  const options = kind === 'weight'
+    ? [['topKg', 'Peso massimo', 'kg', (m) => m.topKg, (m) => `${fmtKg(m.topKg)} × ${m.repsAtTop}`], ['volume', 'Volume', 'kg', (m) => m.volume, (m) => fmtKg0(m.volume)], ['topReps', 'Ripetizioni max', 'rip.', (m) => m.topReps, (m) => `${m.topReps} rip.`]]
+    : kind === 'time'
+      ? [['top', 'Tempo massimo', 's', (m) => m.top, (m) => fmtSecs(m.top)], ['total', 'Tempo totale', 's', (m) => m.total, (m) => fmtSecs(m.total)]]
+      : [['topReps', 'Ripetizioni max', 'rip.', (m) => m.topReps, (m) => `${m.topReps} rip.`], ['totalReps', 'Ripetizioni totali', 'rip.', (m) => m.totalReps, (m) => `${m.totalReps} rip.`]];
+  let sel = 0;
+  const chartBox = h('div');
+  const chips = h('div', { class: 'chips small-chips' });
+  const draw = () => {
+    const [, , unit, val, text] = options[sel];
+    chips.replaceChildren(...options.map((o, i) => h('button', { class: 'chip' + (i === sel ? ' on' : ''), onclick: () => { sel = i; draw(); } }, o[1])));
+    const pts = hst.filter((s) => kind !== 'weight' || s.m.kind === 'weight' || options[sel][0] === 'topReps')
+      .map((s) => ({ x: parseISO(s.date).getTime(), y: val(s.m), date: s.date, text: text(s.m) }));
+    chartBox.replaceChildren(lineChart(pts, unit));
+  };
+  draw();
+
+  // Record personali
+  const best = (fn) => hst.reduce((b, s) => (!b || fn(s.m) > fn(b.m) ? s : b), null);
+  const recs = options.map(([, label, , val, text]) => { const b = best(val); return b ? h('div', { class: 'tile' }, h('span', { class: 'tile-label' }, label), h('strong', {}, text(b.m)), h('span', { class: 'muted small' }, shortDate(b.date))) : null; });
+
+  const rows = hst.slice().reverse().slice(0, 30).map((s, i, arr) => {
+    const prev = arr[i + 1];
+    const t = prev ? trend(s.m, prev.m) : null;
+    return h('a', { class: 'exrow', href: `#/attivita/${s.actId}` },
+      h('div', {}, h('strong', {}, cap(fmtShort.format(parseISO(s.date)))), h('div', { class: 'muted small' }, summarizeSets(s.sets, ex.mode))),
+      t === null ? null : t > 0 ? h('span', { class: 'delta up' }, '▲') : t < 0 ? h('span', { class: 'delta down' }, '▼') : h('span', { class: 'delta flat' }, '='));
+  });
+
+  return h('section', { class: 'screen stats' },
+    topbar('#/statistiche', ex.name),
+    h('p', { class: 'muted subhead' }, `${ex.group} · ${hst.length === 1 ? '1 sessione' : `${hst.length} sessioni`}`),
+    hst.length ? [
+      h('div', { class: 'card' }, chips, chartBox),
+      h('h2', { class: 'sec' }, 'Record personali'),
+      h('div', { class: 'tiles' }, recs),
+      h('h2', { class: 'sec' }, 'Storico'),
+      h('div', { class: 'card exlist' }, rows),
+    ] : h('p', { class: 'empty-box' }, 'Ancora nessuna serie compilata per questo esercizio.'));
+}
+
+/* ---------- ZIP minimale per il backup ---------- */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes) { let c = 0xffffffff; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+
+async function makeZip(entries, onProgress) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  for (let k = 0; k < entries.length; k++) {
+    const { name, blob } = entries[k];
+    const nb = enc.encode(name);
+    const crc = crc32(new Uint8Array(await blob.arrayBuffer()));
+    const size = blob.size;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+    lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, nb.length, true);
+    parts.push(lh.buffer, nb, blob);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, nb.length, true); ch.setUint32(42, offset, true);
+    central.push(ch.buffer, nb);
+    offset += 30 + nb.length + size;
+    onProgress?.(k + 1, entries.length);
+  }
+  const cdSize = central.reduce((n, p) => n + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+}
+
+async function readZip(file) {
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 22)).arrayBuffer());
+  if (tail.getUint32(0, true) !== 0x06054b50) throw new Error('Non è un backup valido.');
+  const n = tail.getUint16(10, true), cdSize = tail.getUint32(12, true), cdOff = tail.getUint32(16, true);
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const dec = new TextDecoder();
+  const out = new Map();
+  let p = 0;
+  for (let k = 0; k < n; k++) {
+    if (cd.getUint32(p, true) !== 0x02014b50) throw new Error('Backup danneggiato.');
+    if (cd.getUint16(p + 10, true) !== 0) throw new Error('Questo ZIP è compresso: usa un file creato dall\'app.');
+    const size = cd.getUint32(p + 20, true);
+    const nl = cd.getUint16(p + 28, true), el = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    const lho = cd.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+    const lh = new DataView(await file.slice(lho, lho + 30).arrayBuffer());
+    const start = lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+    out.set(name, file.slice(start, start + size));
+    p += 46 + nl + el + cl;
+  }
+  return out;
+}
+
+async function exportBackup(progress) {
+  const [sports, exercises, activities, photos] = await Promise.all(['sports', 'exercises', 'activities', 'photos'].map((s) => getAll(s)));
+  const meta = {
+    app: 'palestra', version: 1, exported: new Date().toISOString(), goal: weeklyGoal(),
+    sports, exercises,
+    activities: activities.map(({ id, ...a }) => a),
+    photos: photos.map((p) => ({ file: `foto/${p.date}_${p.id}.jpg`, date: p.date, created: p.created })),
+  };
+  const entries = [{ name: 'allenamenti.json', blob: new Blob([JSON.stringify(meta)], { type: 'application/json' }) }];
+  photos.forEach((p, k) => entries.push({ name: meta.photos[k].file, blob: p.full }));
+  return { zip: await makeZip(entries, progress), acts: activities.length, photos: photos.length };
+}
+
+async function importBackup(file, progress) {
+  const files = await readZip(file);
+  const mb = files.get('allenamenti.json');
+  if (!mb) throw new Error('Nel file manca allenamenti.json: non sembra un backup di questa app.');
+  const meta = JSON.parse(await mb.text());
+  if (meta.app !== 'palestra') throw new Error('Non è un backup di questa app.');
+  await loadCatalog();
+  for (const s of meta.sports || []) if (!SPORTS.some((x) => x.id === s.id)) await putRec('sports', s);
+  for (const x of meta.exercises || []) if (!EXERCISES.some((y) => y.id === x.id)) await putRec('exercises', x);
+  await loadCatalog();
+  const existing = await getAll('activities');
+  const seen = new Set(existing.map((a) => `${a.date}|${a.created}`));
+  let acts = 0, pics = 0;
+  for (const a of meta.activities || []) {
+    if (!isValidISO(a.date) || seen.has(`${a.date}|${a.created}`)) continue;
+    await addRec('activities', a); acts++;
+  }
+  const photosSeen = new Set((await getAll('photos')).map((p) => `${p.date}|${p.created}`));
+  for (let k = 0; k < (meta.photos || []).length; k++) {
+    const p = meta.photos[k];
+    progress?.(k + 1, meta.photos.length);
+    const blob = files.get(p.file);
+    if (!blob || !isValidISO(p.date) || photosSeen.has(`${p.date}|${p.created}`)) continue;
+    const { thumb } = await processImage(blob);
+    await addRec('photos', { date: p.date, full: new Blob([blob], { type: 'image/jpeg' }), thumb, created: p.created }); pics++;
+  }
+  return { acts, pics };
+}
+
+/* ---------- Schermata: impostazioni ---------- */
+
+const mbFmt = (n) => (n / 1024 / 1024).toLocaleString('it-IT', { maximumFractionDigits: 1 }) + ' MB';
+
+async function renderSettings() {
+  const info = h('div', { class: 'tiles three' });
+  const fill = async () => {
+    const [a, p] = await Promise.all([count('activities'), count('photos')]);
+    const est = await navigator.storage?.estimate?.().catch(() => null);
+    const persisted = await navigator.storage?.persisted?.().catch(() => false);
+    info.replaceChildren(
+      h('div', { class: 'tile' }, h('strong', {}, a), h('span', { class: 'tile-label' }, 'attività')),
+      h('div', { class: 'tile' }, h('strong', {}, p), h('span', { class: 'tile-label' }, 'foto')),
+      h('div', { class: 'tile' }, h('strong', {}, est ? mbFmt(est.usage) : '—'), h('span', { class: 'tile-label' }, 'spazio')),
+      h('p', { class: 'small muted full' }, persisted ? '✓ Memoria protetta: Chrome non cancellerà i dati per fare spazio.' : 'Memoria non ancora protetta: installa l\'app sulla schermata Home e fai backup regolari.'));
+  };
+  fill();
+
+  const goalVal = h('strong', { class: 'goal-val' }, weeklyGoal());
+  const setGoal = (d) => { const g = Math.min(7, Math.max(1, weeklyGoal() + d)); localStorage.setItem(GOAL_KEY, g); goalVal.textContent = g; };
+
+  const msg = h('p', { class: 'small', role: 'status' });
+  let lastZip = null;
+  const fileName = () => `allenamenti-backup-${todayISO()}.zip`;
+  const shareBtn = h('button', { class: 'btn wide', hidden: true, onclick: async () => {
+    pickingFiles = true;
+    try { await navigator.share({ files: [new File([lastZip], fileName(), { type: 'application/zip' })], title: 'Backup allenamenti' }); }
+    catch (e) { if (e.name !== 'AbortError') toast('Condivisione non riuscita'); }
+  } }, 'Condividi (Drive, email…)');
+  const exportBtn = h('button', { class: 'btn primary wide', onclick: async () => {
+    exportBtn.disabled = true;
+    try {
+      const { zip, acts, photos } = await exportBackup((a, b) => { msg.textContent = `Preparo il backup… ${a}/${b}`; });
+      lastZip = zip;
+      const a = h('a', { href: URL.createObjectURL(zip), download: fileName() });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      msg.textContent = `Backup pronto: ${acts} attività, ${photos} foto (${mbFmt(zip.size)}). Lo trovi nei Download.`;
+      const f = new File([zip], fileName(), { type: 'application/zip' });
+      shareBtn.hidden = !(navigator.canShare && navigator.canShare({ files: [f] }));
+    } catch (e) { console.error(e); msg.textContent = 'Backup non riuscito: ' + e.message; }
+    exportBtn.disabled = false;
+  } }, 'Crea backup');
+  const importInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, onchange: async (e) => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    if (!confirm('Importare questo backup? Quello che hai già resta: si aggiunge solo ciò che manca.')) return;
+    try {
+      const r = await importBackup(file, (a, b) => { msg.textContent = `Importo le foto… ${a}/${b}`; });
+      msg.textContent = `Import completato: ${r.acts} attività e ${r.pics} foto aggiunte.`;
+      fill();
+    } catch (err) { console.error(err); msg.textContent = 'Import non riuscito: ' + err.message; }
+  } });
+
+  const hasPin = !!pinConfig();
+  return h('section', { class: 'screen settings' },
+    topbar('#/', 'Impostazioni'),
+    info,
+    h('div', { class: 'block' },
+      h('h2', {}, 'Obiettivo settimanale'),
+      h('p', { class: 'muted' }, 'Quanti giorni a settimana vuoi allenarti. Serve per la barra della settimana e le settimane di fila.'),
+      h('div', { class: 'stepper' },
+        h('button', { class: 'iconbtn', 'aria-label': 'Un giorno in meno', onclick: () => setGoal(-1) }, '−'),
+        goalVal, h('span', { class: 'muted' }, 'giorni'),
+        h('button', { class: 'iconbtn', 'aria-label': 'Un giorno in più', onclick: () => setGoal(1) }, '+'))),
+    h('div', { class: 'block' },
+      h('h2', {}, 'Blocco con PIN'),
+      h('p', { class: 'muted' }, hasPin ? '✓ Attivo: chiede il PIN quando apri l\'app e dopo 1 minuto passato in un\'altra app.' : 'Chiede un PIN di 4–6 cifre ogni volta che apri l\'app.'),
+      hasPin ? h('div', { class: 'row' }, h('a', { class: 'btn', href: '#/pin' }, 'Cambia PIN'), h('a', { class: 'btn', href: '#/pin/rimuovi' }, 'Rimuovi PIN'))
+        : h('a', { class: 'btn wide', href: '#/pin' }, 'Imposta un PIN')),
+    h('div', { class: 'block' },
+      h('h2', {}, 'Salva una copia'),
+      h('p', { class: 'muted' }, 'I dati vivono solo su questo telefono. Ogni tanto crea un backup e salvalo su Drive o sul PC: se cancelli i dati di Chrome o cambi telefono, lo potrai reimportare.'),
+      exportBtn, shareBtn, msg),
+    h('div', { class: 'block' },
+      h('h2', {}, 'Ripristina'),
+      h('p', { class: 'muted' }, 'Scegli un file di backup di questa app. Non cancella nulla: aggiunge solo ciò che manca.'),
+      h('button', { class: 'btn wide', onclick: () => { pickingFiles = true; importInput.click(); } }, 'Importa un backup'),
+      importInput));
+}
+
+/* ---------- Blocco con PIN (come nel diario) ---------- */
+
+const PIN_KEY = 'palestra-pin';
+const FAIL_KEY = 'palestra-pin-fails';
+const LOCK_AFTER = 60 * 1000;
+let unlocked = false;
+let hiddenAt = null;
+let pickingFiles = false;
+
+const b64e = (u8) => btoa(String.fromCharCode(...u8));
+const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+function pinConfig() { try { return JSON.parse(localStorage.getItem(PIN_KEY)); } catch { return null; } }
+function fails() { try { return JSON.parse(localStorage.getItem(FAIL_KEY)) || { count: 0, until: 0 }; } catch { return { count: 0, until: 0 }; } }
+async function derive(pin, salt, iterations) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256);
+  return b64e(new Uint8Array(bits));
+}
+async function setPin(pin) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iter = 200000;
+  localStorage.setItem(PIN_KEY, JSON.stringify({ v: 1, salt: b64e(salt), iter, hash: await derive(pin, salt, iter), len: pin.length }));
+  localStorage.removeItem(FAIL_KEY);
+}
+async function checkPin(pin) { const c = pinConfig(); return !c || (await derive(pin, b64d(c.salt), c.iter)) === c.hash; }
+
+function pinPad({ fixedLen = null, onSubmit }) {
+  let value = '', busy = false;
+  const dots = h('div', { class: 'pin-dots', 'aria-hidden': 'true' });
+  const msg = h('p', { class: 'pin-msg', role: 'alert' });
+  const okBtn = fixedLen ? null : h('button', { class: 'key ok', onclick: () => submit() }, 'OK');
+  const draw = () => {
+    const n = fixedLen || Math.max(4, value.length);
+    dots.replaceChildren(...Array.from({ length: n }, (_, i) => h('span', { class: i < value.length ? 'on' : '' })));
+    if (okBtn) okBtn.disabled = value.length < 4;
+  };
+  const submit = async () => {
+    if (busy || value.length < 4) return;
+    busy = true;
+    const err = await onSubmit(value);
+    busy = false;
+    if (err) { msg.textContent = err; value = ''; draw(); dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake'); }
+  };
+  const press = (d) => { if (busy || value.length >= 6) return; msg.textContent = ''; value += d; draw(); if (fixedLen && value.length === fixedLen) setTimeout(submit, 120); };
+  const del = () => { if (!busy) { value = value.slice(0, -1); draw(); } };
+  const key = (d) => h('button', { class: 'key', onclick: () => press(d) }, d);
+  const root = h('div', { class: 'pinpad' }, dots, msg,
+    h('div', { class: 'keypad' }, ...'123456789'.split('').map(key), okBtn || h('span'), key('0'),
+      h('button', { class: 'key fn', 'aria-label': 'Cancella cifra', onclick: del }, '⌫')));
+  const onKey = (e) => {
+    if (!root.isConnected) return document.removeEventListener('keydown', onKey);
+    if (/^\d$/.test(e.key)) press(e.key); else if (e.key === 'Backspace') del(); else if (e.key === 'Enter') submit();
+  };
+  document.addEventListener('keydown', onKey);
+  leaveHooks.push(() => document.removeEventListener('keydown', onKey));
+  draw();
+  return root;
+}
+
+function renderLock() {
+  const c = pinConfig();
+  return h('section', { class: 'screen lock' },
+    h('div', { class: 'lock-head' }, h('img', { src: 'icons/icon-192.png', alt: '', class: 'lock-logo' }), h('h1', { class: 'brand' }, 'Allenamenti'), h('p', { class: 'muted' }, 'Inserisci il PIN')),
+    pinPad({ fixedLen: c.len, onSubmit: async (pin) => {
+      const f = fails();
+      if (f.until > Date.now()) return `Troppi tentativi: riprova tra ${Math.ceil((f.until - Date.now()) / 1000)} secondi.`;
+      if (await checkPin(pin)) { localStorage.removeItem(FAIL_KEY); unlocked = true; route(); return; }
+      const n = f.count + 1;
+      const until = n >= 5 ? Date.now() + 30000 * (n - 4) : 0;
+      localStorage.setItem(FAIL_KEY, JSON.stringify({ count: n, until }));
+      return until ? `PIN errato. Riprova tra ${Math.round((until - Date.now()) / 1000)} secondi.` : 'PIN errato';
+    } }),
+    h('button', { class: 'linkbtn', onclick: forgotPin }, 'PIN dimenticato?'));
+}
+
+async function forgotPin() {
+  if (!confirm('Il PIN non si può recuperare.\n\nL\'unico modo per rientrare è CANCELLARE tutti i dati di questa app sul telefono (allenamenti e foto). Se hai un backup, dopo potrai reimportarlo.\n\nContinuare?')) return;
+  const word = prompt('Per confermare la cancellazione scrivi CANCELLA');
+  if ((word || '').trim().toUpperCase() !== 'CANCELLA') return;
+  const d = await db(); d.close(); dbPromise = null;
+  await new Promise((res, rej) => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = res; r.onblocked = res; r.onerror = () => rej(r.error); });
+  localStorage.removeItem(PIN_KEY); localStorage.removeItem(FAIL_KEY);
+  SPORTS = []; EXERCISES = [];
+  unlocked = true;
+  toast('Dati cancellati');
+  if (location.hash && location.hash !== '#/') go('#/', true); else route();
+}
+
+function renderPinSetup(mode) {
+  const current = pinConfig();
+  const body = h('div', { class: 'pin-body' });
+  const title = mode === 'remove' ? 'Rimuovi PIN' : current ? 'Cambia PIN' : 'Imposta un PIN';
+  const step = (text, pad) => body.replaceChildren(h('p', { class: 'pin-title' }, text), pad);
+  let first = '';
+  const askNew = () => step('Scegli un PIN di 4–6 cifre', pinPad({ onSubmit: (pin) => { first = pin; askConfirm(); } }));
+  const askConfirm = () => step('Ripeti il PIN per conferma', pinPad({ fixedLen: first.length, onSubmit: async (pin) => {
+    if (pin !== first) { setTimeout(askNew, 1100); return 'I due PIN non coincidono: ricomincia.'; }
+    await setPin(pin); unlocked = true; toast(current ? 'PIN cambiato' : 'PIN attivato'); go('#/impostazioni', true);
+  } }));
+  const askCurrent = (next) => step('Inserisci il PIN attuale', pinPad({ fixedLen: current.len, onSubmit: async (pin) => { if (!(await checkPin(pin))) return 'PIN errato'; next(); } }));
+  if (mode === 'remove') {
+    if (!current) setTimeout(() => go('#/impostazioni', true));
+    else askCurrent(() => { localStorage.removeItem(PIN_KEY); localStorage.removeItem(FAIL_KEY); toast('PIN rimosso'); go('#/impostazioni', true); });
+  } else if (current) askCurrent(askNew);
+  else askNew();
+  return h('section', { class: 'screen lock' }, topbar('#/impostazioni', title), body);
+}
+
+/* ---------- Avvio ---------- */
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  const away = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = null;
+  if (pickingFiles) { pickingFiles = false; return; }
+  if (pinConfig() && unlocked && away > LOCK_AFTER) { unlocked = false; route(); }
+});
+darkMQ.addEventListener('change', () => route());
+window.addEventListener('hashchange', route);
+route();
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(console.error));
