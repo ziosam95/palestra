@@ -113,6 +113,9 @@ async function loadCatalog() {
   SPORTS = s.sort((a, b) => a.order - b.order);
   EXERCISES = e.sort((a, b) => a.order - b.order);
 }
+// Nome corto mostrato solo nelle caselle del calendario
+const SHORT_NAMES = { calisthenics: 'Cali', camminata: 'Walk' };
+const shortName = (s) => s.short || SHORT_NAMES[s.id] || s.name;
 const sportById = (id) => SPORTS.find((s) => s.id === id) || { id, name: 'Sport', kind: 'cardio' };
 const exById = (id) => EXERCISES.find((x) => x.id === id) || { id, name: 'Esercizio', group: 'Altro', mode: 'reps' };
 
@@ -379,7 +382,7 @@ async function renderMonth(y, m) {
       h('span', { class: 'num' }, d),
       photoDates.has(date) ? h('span', { class: 'photo-mark', 'aria-hidden': 'true' }) : null,
       sports.length ? h('span', { class: 'names' + (sports.length === 1 ? ' single' : ''), 'aria-hidden': 'true' },
-        sports.slice(0, sports.length > 3 ? 2 : 3).map((s) => h('span', { class: 'sname', style: `--c:${sportColor(sportById(s))}` }, sportById(s).name)),
+        sports.slice(0, sports.length > 3 ? 2 : 3).map((s) => h('span', { class: 'sname', style: `--c:${sportColor(sportById(s))}` }, shortName(sportById(s)))),
         sports.length > 3 ? h('span', { class: 'sname more' }, `+${sports.length - 2}`) : null) : null));
   }
 
@@ -473,6 +476,7 @@ function openSportChooser(date) {
       h('span', { class: 'dot', style: `background:${sportColor(s)}` }), s.name);
     const draw = (formOpen = false) => {
       const name = h('input', { type: 'text', placeholder: 'Es. Arrampicata, Boxe, Pilates…', maxlength: 40, 'aria-label': 'Nome dello sport' });
+      const short = h('input', { type: 'text', placeholder: 'Nome corto per il calendario (facoltativo), es. Arrampi', maxlength: 8, 'aria-label': 'Nome corto per il calendario' });
       let kind = 'cardio';
       const kindBtns = h('div', { class: 'seg' },
         ['cardio', 'strength'].map((k) => h('button', { class: k === kind ? 'on' : '', type: 'button', onclick: (e) => {
@@ -492,9 +496,9 @@ function openSportChooser(date) {
             if (!n) return name.focus();
             const existing = SPORTS.find((s) => s.name.toLowerCase() === n.toLowerCase());
             if (existing) return pick(existing);
-            const s = { id: 'sp-' + Date.now(), name: n, kind, order: Math.max(0, ...SPORTS.map((x) => x.order)) + 1, builtin: false };
+            const s = { id: 'sp-' + Date.now(), name: n, short: short.value.trim() || null, kind, order: Math.max(0, ...SPORTS.map((x) => x.order)) + 1, builtin: false };
             await putRec('sports', s); await loadCatalog(); pick(s);
-          } }, h('label', { class: 'small strong' }, 'Nuovo sport'), name, kindBtns,
+          } }, h('label', { class: 'small strong' }, 'Nuovo sport'), name, short, kindBtns,
           h('button', { class: 'btn primary wide', type: 'submit' }, 'Salva e aggiungi'))
           : h('button', { class: 'btn wide ghost', onclick: () => { draw(true); sheet.querySelector('input')?.focus(); } }, icon('plus'), 'Aggiungi un nuovo sport'));
     };
