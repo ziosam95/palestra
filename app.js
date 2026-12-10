@@ -37,16 +37,16 @@ const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').rep
 
 /* Colori degli sport: palette categoriale validata, assegnata in ordine fisso.
    Dal 9° sport in poi: grigio neutro (il nome è sempre scritto accanto). */
-// Tavolozza "tranquilla" pensata per lo sfondo scuro e il verde lime (palestra, cali, tennis, padel,
+// Tavolozza "tranquilla" pensata per lo sfondo scuro e l'arancione dell'app (palestra, cali, tennis, padel,
 // corsa, camminata, bici, nuoto). Il nome dello sport è sempre scritto accanto al colore.
-const SERIES_DARK = ['#6a8fd6', '#d28a55', '#3aa89a', '#a983d8', '#d9687a', '#e8c6a8', '#f0a8c8', '#a6d4f0'];
+const SERIES_DARK = ['#6a8fd6', '#9cc47e', '#3aa89a', '#a983d8', '#d9687a', '#e8c6a8', '#f0a8c8', '#a6d4f0'];
 const SERIES_LIGHT = SERIES_DARK;
 const darkMQ = { matches: true, addEventListener() {} };   // tema scuro fisso
 const sportColor = (s) => {
   const i = SPORTS.findIndex((x) => x.id === s.id);
   return i >= 0 && i < 8 ? (darkMQ.matches ? SERIES_DARK : SERIES_LIGHT)[i] : '#8c8c8c';
 };
-const chartColor = () => '#9bd84a';   // grafici nel verde dell'app
+const chartColor = () => '#ff8a3d';   // grafici nel colore dell'app
 
 /* ---------- Database ---------- */
 
