@@ -378,8 +378,9 @@ async function renderMonth(y, m) {
     grid.append(h('a', { class: cls.join(' '), href: `#/giorno/${date}`, 'aria-label': label },
       h('span', { class: 'num' }, d),
       photoDates.has(date) ? h('span', { class: 'photo-mark', 'aria-hidden': 'true' }) : null,
-      sports.length ? h('span', { class: 'dots', 'aria-hidden': 'true' },
-        sports.slice(0, 4).map((s) => h('span', { class: 'dot', style: `background:${sportColor(sportById(s))}` }))) : null));
+      sports.length ? h('span', { class: 'names' + (sports.length === 1 ? ' single' : ''), 'aria-hidden': 'true' },
+        sports.slice(0, sports.length > 3 ? 2 : 3).map((s) => h('span', { class: 'sname', style: `--c:${sportColor(sportById(s))}` }, sportById(s).name)),
+        sports.length > 3 ? h('span', { class: 'sname more' }, `+${sports.length - 2}`) : null) : null));
   }
 
   // Settimana corrente e serie di settimane
