@@ -39,7 +39,7 @@ const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').rep
    Dal 9° sport in poi: grigio neutro (il nome è sempre scritto accanto). */
 const SERIES_LIGHT = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
 const SERIES_DARK = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
-const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+const darkMQ = { matches: true, addEventListener() {} };   // tema scuro fisso
 const sportColor = (s) => {
   const i = SPORTS.findIndex((x) => x.id === s.id);
   return i >= 0 && i < 8 ? (darkMQ.matches ? SERIES_DARK : SERIES_LIGHT)[i] : '#8c8c8c';
