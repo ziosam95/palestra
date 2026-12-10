@@ -262,6 +262,8 @@ const ICONS = {
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg>',
 };
 const icon = (name) => h('span', { class: 'icon', 'aria-hidden': 'true', html: ICONS[name] });
 
@@ -307,6 +309,8 @@ async function route() {
     else if ((m = hash.match(/^#\/attivita\/(\d+)$/))) screen = await renderActivity(+m[1]);
     else if (hash === '#/statistiche') screen = await renderStats();
     else if ((m = hash.match(/^#\/esercizio\/([\w-]+)$/))) screen = await renderExercise(m[1]);
+    else if ((m = hash.match(/^#\/scheda\/([\w-]+)$/))) screen = await renderInfo(m[1]);
+    else if (hash === '#/schede') screen = await renderInfoList();
     else if (hash === '#/impostazioni') screen = await renderSettings();
     else if (hash === '#/pin') screen = renderPinSetup('set');
     else if (hash === '#/pin/rimuovi') screen = renderPinSetup('remove');
@@ -575,7 +579,7 @@ async function renderActivity(id) {
         h('button', { class: 'iconbtn sm', 'aria-label': `Elimina serie ${si + 1}`, onclick: () => { entry.sets.splice(si, 1); changed(); drawEntries(); } }, icon('close'))));
       return h('div', { class: 'card exercise' },
         h('div', { class: 'ex-head' },
-          h('div', {}, h('strong', {}, ex.name), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : ''))),
+          h('button', { class: 'ex-title', onclick: () => openInfoSheet(ex) }, h('strong', {}, ex.name, icon('info')), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : ''))),
           h('button', { class: 'iconbtn sm', 'aria-label': `Togli ${ex.name}`, onclick: () => {
             if (filled(entry.sets, ex.mode).length && !confirm(`Togliere "${ex.name}" da questo allenamento?`)) return;
             act.entries.splice(ei, 1); changed(); drawEntries();
@@ -620,6 +624,7 @@ async function renderPicker(id) {
   const inAct = new Set((act.entries || []).map((e) => e.ex));
   const selected = new Set();
   let query = '';
+  let equipFilter = null;
 
   // Usati di recente (più recenti prima)
   const lastUse = new Map();
@@ -648,25 +653,27 @@ async function renderPicker(id) {
   const item = (ex) => {
     const already = inAct.has(ex.id);
     const on = selected.has(ex.id);
-    return h('button', { class: 'pick' + (on ? ' on' : '') + (already ? ' done' : ''), disabled: already, 'aria-pressed': String(on), onclick: () => {
+    return h('div', { class: 'pickrow' }, h('button', { class: 'pick' + (on ? ' on' : '') + (already ? ' done' : ''), disabled: already, 'aria-pressed': String(on), onclick: () => {
       if (on) selected.delete(ex.id); else selected.add(ex.id);
       draw(); drawConfirm();
     } },
     h('span', { class: 'box', 'aria-hidden': 'true' }, on || already ? icon('check') : null),
     h('span', { class: 'pick-name' }, ex.name, ex.mode === 'time' ? h('span', { class: 'tag' }, 'a tempo') : null, !ex.builtin ? h('span', { class: 'tag' }, 'tuo') : null),
-    already ? h('span', { class: 'muted small' }, 'già aggiunto') : null);
+    already ? h('span', { class: 'muted small' }, 'già aggiunto') : null),
+    h('button', { class: 'iconbtn infobtn', 'aria-label': `Scheda di ${ex.name}`, onclick: () => openInfoSheet(ex) }, icon('info')));
   };
 
   const draw = () => {
     const q = query.trim().toLowerCase();
-    const match = (ex) => !q || ex.name.toLowerCase().includes(q) || ex.group.toLowerCase().includes(q);
+    const match = (ex) => (!q || ex.name.toLowerCase().includes(q) || ex.group.toLowerCase().includes(q)) && (!equipFilter || exEquip(ex) === equipFilter);
     const parts = [];
-    if (!q && recent.length) parts.push(h('h3', {}, 'Usati di recente'), recent.map(exById).map(item));
+    const rec = recent.map(exById).filter(match);
+    if (!q && rec.length) parts.push(h('h3', {}, 'Usati di recente'), rec.map(item));
     for (const g of groupOrder) {
       const items = EXERCISES.filter((ex) => ex.group === g && match(ex));
       if (items.length) parts.push(h('h3', {}, g), items.map(item));
     }
-    if (q && !EXERCISES.some(match)) parts.push(h('p', { class: 'empty-box' }, `Nessun esercizio trovato per "${query.trim()}".`));
+    if (!EXERCISES.some(match)) parts.push(h('p', { class: 'empty-box' }, q ? `Nessun esercizio trovato per "${query.trim()}".` : 'Nessun esercizio con questa attrezzatura.'));
     list.replaceChildren(...parts.flat());
   };
 
@@ -680,6 +687,8 @@ async function renderPicker(id) {
     const name = h('input', { type: 'text', maxlength: 50, placeholder: 'Nome dell\'esercizio', value: query.trim(), 'aria-label': 'Nome dell\'esercizio' });
     const group = h('select', { 'aria-label': 'Gruppo muscolare' }, GROUPS.map((g) => h('option', { value: g }, g)));
     group.value = sp.id === 'calisthenics' ? 'Corpo libero' : 'Altro';
+    const equip = h('select', { 'aria-label': 'Attrezzatura' }, h('option', { value: '' }, 'Non indicata'), Object.entries(EQUIP).map(([id, n]) => h('option', { value: id }, n)));
+    equip.value = equipFilter || (sp.id === 'calisthenics' ? 'corpo' : '');
     let mode = 'reps';
     const modeSeg = h('div', { class: 'seg' }, [['reps', 'Ripetizioni e peso'], ['time', 'A tempo (secondi)']].map(([k, label]) =>
       h('button', { type: 'button', class: k === mode ? 'on' : '', onclick: (e) => { mode = k; modeSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, label)));
@@ -689,9 +698,9 @@ async function renderPicker(id) {
       if (!n) return name.focus();
       let ex = EXERCISES.find((x) => x.name.toLowerCase() === n.toLowerCase());
       if (!ex) {
-        ex = { id: 'ex-' + Date.now(), name: n, group: group.value, mode, order: Math.max(0, ...EXERCISES.map((x) => x.order)) + 1, builtin: false };
+        ex = { id: 'ex-' + Date.now(), name: n, group: group.value, mode, equip: equip.value || null, order: Math.max(0, ...EXERCISES.map((x) => x.order)) + 1, builtin: false };
         await putRec('exercises', ex); await loadCatalog();
-        toast(`"${n}" aggiunto alla lista`);
+        toast(`"${n}" aggiunto: tocca ⓘ per indicare i muscoli`);
       }
       if (!inAct.has(ex.id)) selected.add(ex.id);
       query = ''; search.value = '';
@@ -699,17 +708,23 @@ async function renderPicker(id) {
     } },
     h('label', { class: 'small strong' }, 'Nuovo esercizio'), name,
     h('label', { class: 'small muted' }, 'Gruppo'), group,
+    h('label', { class: 'small muted' }, 'Attrezzatura'), equip,
     h('label', { class: 'small muted' }, 'Come lo misuri'), modeSeg,
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => drawForm(false) }, 'Annulla'), h('button', { type: 'submit', class: 'btn primary' }, 'Salva'))));
   };
   drawForm(false);
 
   const search = h('input', { type: 'search', placeholder: 'Cerca esercizio…', 'aria-label': 'Cerca esercizio', oninput: (e) => { query = e.target.value; draw(); } });
+  const equipChips = h('div', { class: 'chips small-chips eqfilter', role: 'group', 'aria-label': 'Filtra per attrezzatura' });
+  const drawEquip = () => equipChips.replaceChildren(...[[null, 'Tutti'], ...Object.entries(EQUIP)].map(([id, name]) =>
+    h('button', { class: 'chip' + (equipFilter === id ? ' on' : ''), 'aria-pressed': String(equipFilter === id), onclick: () => { equipFilter = id; drawEquip(); draw(); } }, name)));
+  drawEquip();
   draw();
   return h('section', { class: 'screen picker' },
     topbar(`#/attivita/${id}`, 'Scegli gli esercizi'),
     h('p', { class: 'muted subhead' }, `${sp.name} · ${shortDate(act.date)} · tocca quelli che farai`),
     h('label', { class: 'search' }, icon('search'), search),
+    equipChips,
     formBox,
     list,
     h('div', { class: 'sticky-bottom' }, confirmBtn));
@@ -998,6 +1013,7 @@ async function renderStats() {
         streak ? h('span', { class: 'muted small' }, `${streak} ${streak === 1 ? 'settimana' : 'settimane'} di fila`) : null),
       weekChart(weeks, weeklyGoal()),
       h('p', { class: 'muted small' }, 'Ultime 12 settimane. La linea tratteggiata è il tuo obiettivo. Tocca una barra per il dettaglio.')),
+    muscleCard(all),
     h('div', { class: 'card' },
       h('h2', {}, 'Sport di questo mese'),
       sportRows.length ? sportRows : h('p', { class: 'muted small' }, 'Nessuna attività questo mese.')),
@@ -1050,6 +1066,7 @@ async function renderExercise(exId) {
   return h('section', { class: 'screen stats' },
     topbar('#/statistiche', ex.name),
     h('p', { class: 'muted subhead' }, `${ex.group} · ${hst.length === 1 ? '1 sessione' : `${hst.length} sessioni`}`),
+    EXERCISES.some((x) => x.id === exId) ? h('a', { class: 'btn wide ghost', href: `#/scheda/${exId}`, style: 'margin:0 0 12px' }, icon('info'), 'Scheda: muscoli ed esecuzione') : null,
     hst.length ? [
       h('div', { class: 'card' }, chips, chartBox),
       h('h2', { class: 'sec' }, 'Record personali'),
@@ -1057,6 +1074,298 @@ async function renderExercise(exId) {
       h('h2', { class: 'sec' }, 'Storico'),
       h('div', { class: 'card exlist' }, rows),
     ] : h('p', { class: 'empty-box' }, 'Ancora nessuna serie compilata per questo esercizio.'));
+}
+
+/* ---------- Schede esercizi: sagoma dei muscoli ---------- */
+
+// Ogni muscolo: [vista, forma SVG]. Vista 0 = davanti (x 0–100), 1 = dietro (x 100–200).
+const E = (cx, cy, rx, ry) => ['ellipse', { cx, cy, rx, ry }];
+const P = (d) => ['path', { d }];
+const BODY_MUSCLES = {
+  trapezi: [P('M42,28 L45,25 L45,31 L38,32 Z'), P('M58,28 L55,25 L55,31 L62,32 Z'), P('M150,25 L163,32 L156,46 L150,52 L144,46 L137,32 Z')],
+  deltA: [E(32.5, 36, 5, 6), E(67.5, 36, 5, 6)],
+  deltL: [E(25.5, 38, 4, 6.5), E(74.5, 38, 4, 6.5), E(125.5, 38, 4, 6.5), E(174.5, 38, 4, 6.5)],
+  deltP: [E(132.5, 36, 5, 6), E(167.5, 36, 5, 6)],
+  petto: [P('M49.5,33 L36.5,33 Q33,42 37.5,50 L49.5,50 Z'), P('M50.5,33 L63.5,33 Q67,42 62.5,50 L50.5,50 Z')],
+  bicipiti: [E(25, 52, 4.2, 8.5), E(75, 52, 4.2, 8.5)],
+  tricipiti: [E(125, 52, 4.2, 8.5), E(175, 52, 4.2, 8.5)],
+  avambracci: [E(22, 74, 3.8, 10.5), E(78, 74, 3.8, 10.5), E(122, 74, 3.8, 10.5), E(178, 74, 3.8, 10.5)],
+  addome: [['rect', { x: 44.5, y: 52.5, width: 11, height: 27, rx: 4 }]],
+  obliqui: [P('M37.5,53 L43,53 L43,79 L38.5,77 Q35.5,65 37.5,53 Z'), P('M62.5,53 L57,53 L57,79 L61.5,77 Q64.5,65 62.5,53 Z')],
+  dorsali: [P('M137.5,39 L148.5,51 L148.5,71 Q140,69 136,57 Z'), P('M162.5,39 L151.5,51 L151.5,71 Q160,69 164,57 Z')],
+  lombari: [['rect', { x: 145, y: 71, width: 10, height: 12, rx: 3 }]],
+  glutei: [E(142.5, 92, 7.5, 7), E(157.5, 92, 7.5, 7)],
+  quadricipiti: [E(41.5, 114, 6.5, 18), E(58.5, 114, 6.5, 18)],
+  adduttori: [E(48.3, 104, 2.2, 9), E(51.7, 104, 2.2, 9), E(148.3, 108, 2, 7), E(151.7, 108, 2, 7)],
+  femorali: [E(141.5, 119, 6.5, 15), E(158.5, 119, 6.5, 15)],
+  polpacci: [E(39, 155, 3.4, 11), E(61, 155, 3.4, 11), E(141.5, 154, 5, 12), E(158.5, 154, 5, 12)],
+};
+function bodyShell(dx) {
+  return [
+    sv('circle', { cx: 50 + dx, cy: 15, r: 9.5 }),
+    sv('rect', { x: 45 + dx, y: 23, width: 10, height: 8, rx: 2 }),
+    sv('path', { d: `M${33 + dx},31 Q${50 + dx},27 ${67 + dx},31 L${66 + dx},84 L${34 + dx},84 Z` }),
+    sv('path', { d: `M${34 + dx},82 L${66 + dx},82 L${67.5 + dx},98 L${32.5 + dx},98 Z` }),
+    ...[[20, 31], [70, 31]].map(([x, y]) => sv('rect', { x: x + dx, y, width: 10, height: 32, rx: 5 })),
+    ...[[17, 61], [73, 61]].map(([x, y]) => sv('rect', { x: x + dx, y, width: 10, height: 30, rx: 5 })),
+    ...[22, 78].map((x) => sv('circle', { cx: x + dx, cy: 95, r: 4 })),
+    ...[[34, 94], [51, 94]].map(([x, y]) => sv('rect', { x: x + dx, y, width: 15, height: 46, rx: 7 })),
+    ...[[35.5, 138], [52.5, 138]].map(([x, y]) => sv('rect', { x: x + dx, y, width: 12, height: 44, rx: 6 })),
+    ...[41.5, 58.5].map((x) => sv('ellipse', { cx: x + dx, cy: 185, rx: 6, ry: 3 })),
+  ];
+}
+/* levels: { muscolo: 0..1 } → più alto, più intenso il colore */
+function bodyMap(levels, label) {
+  const svg = sv('svg', { viewBox: '0 0 200 204', role: 'img', 'aria-label': label });
+  svg.append(sv('g', { class: 'body-shell' }, bodyShell(0), bodyShell(100)));
+  for (const [m, shapes] of Object.entries(BODY_MUSCLES)) {
+    const v = levels[m] || 0;
+    const g = sv('g', { class: 'muscle' + (v ? ' on' : ''), style: v ? `fill-opacity:${(0.3 + 0.7 * v).toFixed(2)}` : null }, sv('title', {}, MUSCLES[m]));
+    for (const [tag, attrs] of shapes) g.append(sv(tag, attrs));
+    svg.append(g);
+  }
+  svg.append(sv('text', { x: 50, y: 201, class: 'body-label' }, 'Davanti'), sv('text', { x: 150, y: 201, class: 'body-label' }, 'Dietro'));
+  return h('div', { class: 'bodymap' }, svg);
+}
+
+/* ---------- Schede esercizi: dati ---------- */
+
+// Per gli esercizi predefiniti la scheda viene da esercizi.js; per quelli aggiunti dall'utente dai suoi dati.
+function exInfo(ex) {
+  const base = EX_INFO[ex.id];
+  if (base) return base;
+  return { eq: ex.equip || null, img: 0, p: ex.muscles?.p || [], s: ex.muscles?.s || [], steps: [], err: [], tip: '', custom: true };
+}
+const exEquip = (ex) => exInfo(ex).eq;
+const videoURL = (ex) => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(`${ex.name} esecuzione corretta`);
+const muscleNames = (ids) => ids.map((m) => MUSCLES[m]).join(', ');
+
+async function saveExercise(ex) {
+  await putRec('exercises', ex);
+}
+
+/* Contenuto della scheda (usato sia nella pagina sia nel foglio in basso) */
+function infoContent(ex, { page = false } = {}) {
+  const info = exInfo(ex);
+  const out = [];
+
+  // Immagini del movimento
+  const imgs = exImages(ex.id);
+  if (imgs.length) {
+    const credit = IMG_CREDITS[info.img === 2 ? 'ek' : ex.id];
+    out.push(h('figure', { class: 'ex-figure' + (imgs.length === 2 ? ' pair' : ' photo') },
+      h('div', { class: 'ex-imgs' }, imgs.map((src, i) => h('div', { class: 'ex-img' },
+        h('img', { src, alt: imgs.length === 2 ? `${ex.name}: ${i ? 'posizione di arrivo' : 'posizione di partenza'}` : ex.name, loading: 'lazy' }),
+        imgs.length === 2 ? h('span', { class: 'ex-step' }, i ? '2 · Arrivo' : '1 · Partenza') : null))),
+      credit ? h('figcaption', { class: 'credit' }, `${credit.text} · ${credit.license} · `,
+        h('a', { href: credit.url, target: '_blank', rel: 'noopener' }, 'fonte')) : null));
+  } else if (!ex.photo) {
+    out.push(h('p', { class: 'muted small noimg' }, info.custom ? 'Puoi aggiungere una tua foto del movimento qui sotto.' : 'Per questo esercizio non ho trovato un\'immagine libera di buona qualità: guarda la sagoma dei muscoli e il video.'));
+  }
+
+  // Attrezzatura e gruppo
+  const tags = h('div', { class: 'ex-tags' });
+  const drawTags = () => {
+    const eq = exInfo(ex).eq;
+    tags.replaceChildren(...[h('span', { class: 'tag' }, ex.group), eq && EQUIP[eq] !== ex.group ? h('span', { class: 'tag' }, EQUIP[eq]) : null,
+      ex.mode === 'time' ? h('span', { class: 'tag' }, 'a tempo') : null].filter(Boolean));
+  };
+  drawTags();
+  out.push(tags);
+
+  // Muscoli
+  const musclesBox = h('div', { class: 'card' });
+  const drawMuscles = () => {
+    drawTags();
+    const i = exInfo(ex);
+    const levels = {};
+    for (const m of i.s) levels[m] = 0.45;
+    for (const m of i.p) levels[m] = 1;
+    musclesBox.replaceChildren(...[
+      h('h2', {}, 'Muscoli allenati'),
+      i.p.length || i.s.length ? [
+        bodyMap(levels, `Muscoli: ${muscleNames(i.p)}`),
+        h('p', { class: 'mlegend' }, h('span', { class: 'sw main' }), h('span', {}, h('strong', {}, 'Principali: '), muscleNames(i.p) || '—')),
+        i.s.length ? h('p', { class: 'mlegend' }, h('span', { class: 'sw sec' }), h('span', {}, h('strong', {}, 'Secondari: '), muscleNames(i.s))) : null,
+      ] : h('p', { class: 'muted small' }, 'Non hai ancora indicato i muscoli: usa "Modifica" qui sotto.'),
+      info.custom ? customEditor(ex, drawMuscles) : null].flat().filter(Boolean));
+  };
+  drawMuscles();
+  out.push(musclesBox);
+
+  // Esecuzione, errori, consiglio
+  if (info.steps.length) out.push(h('div', { class: 'card' }, h('h2', {}, 'Come si esegue'), h('ol', { class: 'steps' }, info.steps.map((s) => h('li', {}, s)))));
+  if (info.err.length) out.push(h('div', { class: 'card' }, h('h2', {}, 'Errori comuni'), h('ul', { class: 'errs' }, info.err.map((s) => h('li', {}, s)))));
+  if (info.tip) out.push(h('div', { class: 'advice' }, h('strong', {}, 'Consiglio'), h('p', {}, info.tip)));
+
+  // Video
+  out.push(h('a', { class: 'btn wide video', href: videoURL(ex), target: '_blank', rel: 'noopener' }, icon('play'), 'Guarda un video (YouTube)'));
+
+  // Note e foto personali
+  out.push(personalBlock(ex));
+
+  if (page) out.push(h('a', { class: 'btn wide ghost', href: `#/esercizio/${ex.id}` }, icon('stats'), 'I tuoi progressi'));
+  out.push(h('p', { class: 'disclaimer' }, 'Indicazioni generali, non sostituiscono un istruttore o un medico. Se senti dolore fermati; in caso di infortuni o problemi di salute chiedi a un professionista prima di allenarti.'));
+  return out;
+}
+
+/* Note e foto dell'utente (per qualunque esercizio) */
+function personalBlock(ex) {
+  const status = h('span', { class: 'muted small' });
+  let timer = null;
+  const save = async () => { clearTimeout(timer); timer = null; await saveExercise(ex); status.textContent = 'Salvato'; };
+  const note = h('textarea', { class: 'note', rows: 3, maxlength: 2000, placeholder: 'Es. sedile al 4, presa larga, sento la spalla destra…', 'aria-label': 'Le tue note' });
+  note.value = ex.note || '';
+  note.addEventListener('input', () => { ex.note = note.value; status.textContent = 'Salvataggio…'; clearTimeout(timer); timer = setTimeout(save, 500); });
+  note.addEventListener('change', () => { if (timer) save(); });
+
+  const photoBox = h('div');
+  const input = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async (e) => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    try {
+      const { full } = await processImage(file);
+      ex.photo = full; await saveExercise(ex); drawPhoto(); toast('Foto salvata');
+    } catch (err) { console.error(err); toast('Foto non letta: formato non supportato?'); }
+  } });
+  const drawPhoto = () => {
+    photoBox.replaceChildren(ex.photo
+      ? h('div', { class: 'myphoto' },
+        h('img', { src: blobURL(ex.photo), alt: `La tua foto di ${ex.name}` }),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn sm', onclick: () => { pickingFiles = true; input.click(); } }, 'Cambia foto'),
+          h('button', { class: 'btn sm', onclick: async () => {
+            if (!confirm('Togliere la tua foto da questo esercizio?')) return;
+            delete ex.photo; await saveExercise(ex); drawPhoto();
+          } }, 'Togli foto')))
+      : h('button', { class: 'btn wide', onclick: () => { pickingFiles = true; input.click(); } }, icon('gallery'), 'Aggiungi una tua foto'));
+  };
+  drawPhoto();
+  return h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Le tue note'), status),
+    note, photoBox, input);
+}
+
+/* Muscoli e attrezzatura per gli esercizi aggiunti dall'utente */
+function customEditor(ex, redraw) {
+  const box = h('div', { class: 'cedit' });
+  const draw = (open) => {
+    if (!open) { box.replaceChildren(h('button', { class: 'btn sm', onclick: () => draw(true) }, 'Modifica muscoli e attrezzatura')); return; }
+    const m = { p: [...(ex.muscles?.p || [])], s: [...(ex.muscles?.s || [])] };
+    let equip = ex.equip || null;
+    const state = (id) => (m.p.includes(id) ? 'p' : m.s.includes(id) ? 's' : '');
+    const mchips = h('div', { class: 'chips mchips' });
+    const drawM = () => mchips.replaceChildren(...Object.entries(MUSCLES).map(([id, name]) => {
+      const st = state(id);
+      return h('button', { type: 'button', class: 'chip' + (st ? ' m' + st : ''), 'aria-label': `${name}: ${st === 'p' ? 'principale' : st === 's' ? 'secondario' : 'no'}`, onclick: () => {
+        m.p = m.p.filter((x) => x !== id); m.s = m.s.filter((x) => x !== id);
+        if (st === '') m.p.push(id); else if (st === 'p') m.s.push(id);
+        drawM();
+      } }, name, st ? h('small', {}, st === 'p' ? ' · princ.' : ' · second.') : null);
+    }));
+    drawM();
+    const echips = h('div', { class: 'chips small-chips' });
+    const drawE = () => echips.replaceChildren(...Object.entries(EQUIP).map(([id, name]) =>
+      h('button', { type: 'button', class: 'chip' + (equip === id ? ' on' : ''), onclick: () => { equip = equip === id ? null : id; drawE(); } }, name)));
+    drawE();
+    box.replaceChildren(
+      h('p', { class: 'small muted' }, 'Tocca un muscolo: una volta = principale, due = secondario, tre = nessuno.'),
+      mchips,
+      h('p', { class: 'small strong' }, 'Attrezzatura'),
+      echips,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: () => draw(false) }, 'Annulla'),
+        h('button', { class: 'btn primary', onclick: async () => {
+          ex.muscles = m; ex.equip = equip; await saveExercise(ex); toast('Scheda aggiornata'); redraw();
+        } }, 'Salva')));
+  };
+  draw(false);
+  return box;
+}
+
+function openInfoSheet(ex) {
+  openSheet((sheet, close) => {
+    sheet.classList.add('info-sheet');
+    sheet.append(
+      h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+      h('div', { class: 'sheet-head' }, h('h2', { class: 'sheet-title' }, ex.name), h('button', { class: 'iconbtn sm', 'aria-label': 'Chiudi', onclick: close }, icon('close'))),
+      ...infoContent(ex));
+  });
+}
+
+async function renderInfoList() {
+  let equipFilter = null, query = '';
+  const list = h('div', { class: 'picklist' });
+  const draw = () => {
+    const q = query.trim().toLowerCase();
+    const parts = [];
+    for (const g of GROUPS) {
+      const items = EXERCISES.filter((ex) => ex.group === g && (!q || ex.name.toLowerCase().includes(q)) && (!equipFilter || exEquip(ex) === equipFilter));
+      if (items.length) parts.push(h('h3', {}, g), items.map((ex) => {
+        const i = exInfo(ex);
+        return h('a', { class: 'pick', href: `#/scheda/${ex.id}` },
+          exImages(ex.id)[0] ? h('img', { class: 'pick-thumb', src: exImages(ex.id)[0], alt: '', loading: 'lazy' }) : h('span', { class: 'pick-thumb none' }, icon('info')),
+          h('span', { class: 'pick-name' }, ex.name, h('span', { class: 'muted small block-line' }, muscleNames(i.p) || 'Muscoli non indicati')));
+      }));
+    }
+    if (!parts.length) parts.push(h('p', { class: 'empty-box' }, 'Nessun esercizio trovato.'));
+    list.replaceChildren(...parts.flat());
+  };
+  const chips = h('div', { class: 'chips small-chips eqfilter' });
+  const drawChips = () => chips.replaceChildren(...[[null, 'Tutti'], ...Object.entries(EQUIP)].map(([id, name]) =>
+    h('button', { class: 'chip' + (equipFilter === id ? ' on' : ''), onclick: () => { equipFilter = id; drawChips(); draw(); } }, name)));
+  drawChips(); draw();
+  return h('section', { class: 'screen picker' },
+    topbar('#/impostazioni', 'Schede degli esercizi'),
+    h('label', { class: 'search' }, icon('search'), h('input', { type: 'search', placeholder: 'Cerca esercizio…', 'aria-label': 'Cerca esercizio', oninput: (e) => { query = e.target.value; draw(); } })),
+    chips, list);
+}
+
+async function renderInfo(exId) {
+  const ex = EXERCISES.find((x) => x.id === exId);
+  if (!ex) { go('#/', true); return null; }
+  const bar = topbar('#/', ex.name);
+  bar.querySelector('a.iconbtn').addEventListener('click', (e) => { if (history.length > 1) { e.preventDefault(); history.back(); } });
+  return h('section', { class: 'screen info' }, bar, ...infoContent(ex, { page: true }));
+}
+
+/* Muscoli allenati negli ultimi 7 giorni (serie: principali 1, secondari ½) */
+function muscleLoad(all) {
+  const from = addDays(todayISO(), -6);
+  const load = {};
+  for (const a of all) {
+    if (a.date < from || a.date > todayISO()) continue;
+    for (const e of a.entries || []) {
+      const ex = exById(e.ex);
+      const n = filled(e.sets, ex.mode).length;
+      if (!n) continue;
+      const i = exInfo(ex);
+      for (const m of i.p) load[m] = (load[m] || 0) + n;
+      for (const m of i.s) load[m] = (load[m] || 0) + n / 2;
+    }
+  }
+  return load;
+}
+function muscleCard(all) {
+  const load = muscleLoad(all);
+  const entries = Object.entries(load).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const fmtSets = (v) => `${nf.format(Math.round(v * 2) / 2)} serie`;
+  if (!entries.length) {
+    return h('div', { class: 'card' }, h('h2', {}, 'Muscoli allenati (ultimi 7 giorni)'),
+      h('p', { class: 'muted small' }, 'Quando segnerai le serie in palestra o calisthenics, qui vedrai quali muscoli hai allenato e quali stai trascurando.'));
+  }
+  const max = entries[0][1];
+  const levels = Object.fromEntries(entries.map(([m, v]) => [m, v / max]));
+  const missing = Object.keys(MUSCLES).filter((m) => !load[m]);
+  return h('div', { class: 'card' },
+    h('h2', {}, 'Muscoli allenati (ultimi 7 giorni)'),
+    bodyMap(levels, 'Muscoli allenati negli ultimi 7 giorni'),
+    h('p', { class: 'muted small' }, 'Più il colore è intenso, più serie hai fatto. Le serie in cui il muscolo lavora solo in aiuto contano metà.'),
+    h('div', { class: 'mlist' }, entries.map(([m, v]) => h('div', { class: 'mrow' },
+      h('span', {}, MUSCLES[m]),
+      h('span', { class: 'mbar' }, h('span', { style: `width:${(v / max) * 100}%` })),
+      h('span', { class: 'muted small' }, fmtSets(v))))),
+    missing.length ? h('p', { class: 'small neglect' }, h('strong', {}, 'Non allenati questa settimana: '), missing.map((m) => MUSCLES[m]).join(', ')) : h('p', { class: 'small up' }, 'Hai allenato tutti i gruppi muscolari: ottimo!'));
 }
 
 /* ---------- ZIP minimale per il backup ---------- */
@@ -1127,12 +1436,14 @@ async function exportBackup(progress) {
   const [sports, exercises, activities, photos] = await Promise.all(['sports', 'exercises', 'activities', 'photos'].map((s) => getAll(s)));
   const meta = {
     app: 'palestra', version: 1, exported: new Date().toISOString(), goal: weeklyGoal(),
-    sports, exercises,
+    sports,
+    exercises: exercises.map(({ photo, ...x }) => (photo ? { ...x, photoFile: `esercizi/${x.id}.jpg` } : x)),
     activities: activities.map(({ id, ...a }) => a),
     photos: photos.map((p) => ({ file: `foto/${p.date}_${p.id}.jpg`, date: p.date, created: p.created })),
   };
   const entries = [{ name: 'allenamenti.json', blob: new Blob([JSON.stringify(meta)], { type: 'application/json' }) }];
   photos.forEach((p, k) => entries.push({ name: meta.photos[k].file, blob: p.full }));
+  for (const x of exercises) if (x.photo) entries.push({ name: `esercizi/${x.id}.jpg`, blob: x.photo });
   return { zip: await makeZip(entries, progress), acts: activities.length, photos: photos.length };
 }
 
@@ -1144,7 +1455,18 @@ async function importBackup(file, progress) {
   if (meta.app !== 'palestra') throw new Error('Non è un backup di questa app.');
   await loadCatalog();
   for (const s of meta.sports || []) if (!SPORTS.some((x) => x.id === s.id)) await putRec('sports', s);
-  for (const x of meta.exercises || []) if (!EXERCISES.some((y) => y.id === x.id)) await putRec('exercises', x);
+  for (const { photoFile, ...x } of meta.exercises || []) {
+    const photo = photoFile && files.get(photoFile) ? new Blob([files.get(photoFile)], { type: 'image/jpeg' }) : null;
+    const cur = EXERCISES.find((y) => y.id === x.id);
+    if (!cur) { if (photo) x.photo = photo; await putRec('exercises', x); continue; }
+    // esercizio già presente: aggiunge solo ciò che manca (note, muscoli, attrezzatura, foto)
+    let changed = false;
+    if (!cur.note && x.note) { cur.note = x.note; changed = true; }
+    if (!cur.muscles && x.muscles) { cur.muscles = x.muscles; changed = true; }
+    if (!cur.equip && x.equip) { cur.equip = x.equip; changed = true; }
+    if (!cur.photo && photo) { cur.photo = photo; changed = true; }
+    if (changed) await putRec('exercises', cur);
+  }
   await loadCatalog();
   const existing = await getAll('activities');
   const seen = new Set(existing.map((a) => `${a.date}|${a.created}`));
@@ -1240,10 +1562,18 @@ async function renderSettings() {
       h('p', { class: 'muted' }, 'I dati vivono solo su questo telefono. Ogni tanto crea un backup e salvalo su Drive o sul PC: se cancelli i dati di Chrome o cambi telefono, lo potrai reimportare.'),
       exportBtn, shareBtn, msg),
     h('div', { class: 'block' },
+      h('h2', {}, 'Schede degli esercizi'),
+      h('p', { class: 'muted' }, 'Muscoli, esecuzione, errori comuni e le tue note per ogni esercizio.'),
+      h('a', { class: 'btn wide', href: '#/schede' }, icon('info'), 'Apri le schede')),
+    h('div', { class: 'block' },
       h('h2', {}, 'Ripristina'),
       h('p', { class: 'muted' }, 'Scegli un file di backup di questa app. Non cancella nulla: aggiunge solo ciò che manca.'),
       h('button', { class: 'btn wide', onclick: () => { pickingFiles = true; importInput.click(); } }, 'Importa un backup'),
-      importInput));
+      importInput),
+    h('details', { class: 'block credits' },
+      h('summary', {}, 'Crediti delle immagini'),
+      h('p', { class: 'small muted' }, 'Le immagini degli esercizi hanno licenze libere. Sono state ridimensionate e convertite e restano sotto le licenze originali.'),
+      h('ul', { class: 'small' }, Object.values(IMG_CREDITS).map((c) => h('li', {}, `${c.text} — ${c.license} — `, h('a', { href: c.url, target: '_blank', rel: 'noopener' }, 'fonte'))))));
 }
 
 /* ---------- Blocco con PIN (come nel diario) ---------- */

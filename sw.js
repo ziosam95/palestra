@@ -1,7 +1,9 @@
 // Funziona offline: prova prima la rete (così prendi gli aggiornamenti), altrimenti usa la copia salvata.
-const CACHE = 'palestra-v7';
-const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
+importScripts('esercizi.js');   // per sapere quali immagini degli esercizi salvare
+const CACHE = 'palestra-v8';
+const SHELL = ['./', 'index.html', 'app.js', 'esercizi.js', 'style.css', 'manifest.webmanifest',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
+  ...Object.keys(EX_INFO).flatMap(exImages)];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
