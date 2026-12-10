@@ -37,14 +37,16 @@ const slug = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').rep
 
 /* Colori degli sport: palette categoriale validata, assegnata in ordine fisso.
    Dal 9° sport in poi: grigio neutro (il nome è sempre scritto accanto). */
-const SERIES_LIGHT = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
-const SERIES_DARK = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+// Tavolozza "tranquilla" pensata per lo sfondo scuro e il verde lime (palestra, cali, tennis, padel,
+// corsa, camminata, bici, nuoto). Il nome dello sport è sempre scritto accanto al colore.
+const SERIES_DARK = ['#6a8fd6', '#d28a55', '#3aa89a', '#a983d8', '#d9687a', '#e8c6a8', '#f0a8c8', '#a6d4f0'];
+const SERIES_LIGHT = SERIES_DARK;
 const darkMQ = { matches: true, addEventListener() {} };   // tema scuro fisso
 const sportColor = (s) => {
   const i = SPORTS.findIndex((x) => x.id === s.id);
   return i >= 0 && i < 8 ? (darkMQ.matches ? SERIES_DARK : SERIES_LIGHT)[i] : '#8c8c8c';
 };
-const chartColor = () => (darkMQ.matches ? '#338ced' : '#257de0');
+const chartColor = () => '#9bd84a';   // grafici nel verde dell'app
 
 /* ---------- Database ---------- */
 
@@ -905,7 +907,7 @@ function weekChart(weeks, goal) {
     svg.append(hit);
   });
   svg.append(sv('line', { x1: L, x2: W - R, y1: Y(goal), y2: Y(goal), class: 'goal' }),
-    sv('text', { x: W - R, y: Y(goal) - 5, 'text-anchor': 'end', class: 'axis strong' }, `obiettivo ${goal}`));
+    sv('text', { x: L - 6, y: Y(goal) + 4, 'text-anchor': 'end', class: 'axis strong' }, goal));
   svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') tip.hide(); });
   wrap.append(svg);
   return wrap;
@@ -995,7 +997,7 @@ async function renderStats() {
       h('div', { class: 'card-head' }, h('h2', {}, 'Giorni di allenamento a settimana'),
         streak ? h('span', { class: 'muted small' }, `${streak} ${streak === 1 ? 'settimana' : 'settimane'} di fila`) : null),
       weekChart(weeks, weeklyGoal()),
-      h('p', { class: 'muted small' }, 'Ultime 12 settimane. Tocca una barra per il dettaglio.')),
+      h('p', { class: 'muted small' }, 'Ultime 12 settimane. La linea tratteggiata è il tuo obiettivo. Tocca una barra per il dettaglio.')),
     h('div', { class: 'card' },
       h('h2', {}, 'Sport di questo mese'),
       sportRows.length ? sportRows : h('p', { class: 'muted small' }, 'Nessuna attività questo mese.')),
