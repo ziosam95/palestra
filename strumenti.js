@@ -2,7 +2,8 @@
 
 /* ============================================================
    Strumenti per l'allenamento: timer di recupero,
-   calcolatore dei dischi, suggerimento di progressione.
+   calcolatore dei dischi, suggerimento di progressione,
+   tipi di serie e superserie.
    Caricato prima di app.js: usa i suoi helper (h, icon, toast…)
    solo quando le funzioni vengono chiamate.
    ============================================================ */
@@ -288,7 +289,7 @@ function suggestNext(all, ex, act) {
   if (act.date < todayISO()) return null;      // niente consigli sugli allenamenti passati
   const [prev, last] = sessionsBefore(all, ex.id, act).slice(-2);
   if (!last || prev.m.kind !== last.m.kind) return null;
-  const sets = filled(last.sets, ex.mode).filter((s) => !isWarmup(s)).map(cloneSet);
+  const sets = workSets(last.sets, ex.mode).map(cloneSet);
   const result = (why, next = sets) => ({ why, sets: next });
 
   if (addDays(last.date, PROG.pauseDays) < act.date) return result('È passato più di un mese: riparti da dove eri, senza aumentare.');
@@ -361,4 +362,58 @@ function suggestionBlock(all, ex, act, entry, refresh) {
   return h('div', { class: 'suggest small' },
     h('div', {}, sug.sets ? ['Suggerimento: ', h('strong', {}, summarizeSets(sug.sets, ex.mode))] : h('strong', {}, 'Suggerimento'), h('div', { class: 'muted' }, sug.why)),
     button);
+}
+
+/* ---------- Tipi di serie e superserie ---------- */
+
+// id → [nome, lettera sul bollino, spiegazione]. Le serie normali non hanno il campo "type".
+const SET_TYPES = {
+  normal: ['Normale', '', 'Una serie di lavoro come le altre.'],
+  warmup: ['Riscaldamento', 'R', 'Non conta per record, peso sollevato, muscoli e suggerimenti.'],
+  fail: ['Cedimento', 'C', 'Portata fino a non riuscire a farne un\'altra.'],
+  drop: ['Drop set', 'D', 'Subito dopo la serie prima, con meno peso e senza recupero.'],
+};
+
+function setBadge(sets, si, refresh) {
+  const set = sets[si];
+  const [name, letter] = SET_TYPES[set.type] || SET_TYPES.normal;
+  // il riscaldamento non entra nella numerazione
+  const n = sets.slice(0, si + 1).filter((s) => !isWarmup(s)).length;
+  return h('button', { class: 'setn' + (letter ? ` t-${set.type}` : ''), 'aria-label': `Serie ${si + 1}: ${name}. Cambia tipo`, onclick: () => openSetType(set, refresh) }, letter || n);
+}
+function openSetType(set, refresh) {
+  openSheet((sheet, close) => {
+    const cur = SET_TYPES[set.type] ? set.type : 'normal';
+    sheet.append(
+      h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+      h('h2', { class: 'sheet-title' }, 'Tipo di serie'),
+      h('div', { class: 'settypes' }, Object.entries(SET_TYPES).map(([id, [name, letter, text]]) =>
+        h('button', { class: 'pick' + (id === cur ? ' on' : ''), 'aria-pressed': String(id === cur), onclick: () => {
+          if (id === 'normal') delete set.type; else set.type = id;
+          close(); refresh();
+        } }, h('span', { class: `setn t-${id}`, 'aria-hidden': 'true' }, letter || '1'),
+        h('span', { class: 'pick-name' }, name, h('span', { class: 'muted small block-line' }, text))))));
+  });
+}
+
+// Superserie: gli esercizi vicini con lo stesso numero in `ss` si fanno uno dopo l'altro.
+const linkedNext = (entries, i) => entries[i]?.ss != null && entries[i].ss === entries[i + 1]?.ss;
+function tidySupersets(entries) {
+  entries.forEach((e, i) => { if (e.ss != null && !linkedNext(entries, i) && !linkedNext(entries, i - 1)) delete e.ss; });
+}
+function toggleSuperset(entries, i) {
+  const free = Math.max(0, ...entries.map((e) => e.ss || 0)) + 1;
+  const a = entries[i], b = entries[i + 1], old = b.ss;
+  if (linkedNext(entries, i)) {          // separa: da qui in giù diventa un altro gruppo
+    for (let k = i + 1; entries[k]?.ss === old; k++) entries[k].ss = free;
+  } else {
+    a.ss ??= free;
+    if (old == null) b.ss = a.ss; else for (let k = i + 1; entries[k]?.ss === old; k++) entries[k].ss = a.ss;
+  }
+  tidySupersets(entries);
+}
+function supersetName(entries, i) {
+  if (entries[i].ss == null) return null;
+  const ids = [...new Set(entries.map((e) => e.ss).filter((x) => x != null))];
+  return 'Superserie' + (ids.length > 1 ? ' ' + String.fromCharCode(65 + ids.indexOf(entries[i].ss)) : '');
 }

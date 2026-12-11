@@ -155,10 +155,12 @@ const shortDate = (s) => fmtShort.format(parseISO(s));
 const isWarmup = (s) => s.type === 'warmup';
 const cloneSet = (s) => ({ reps: s.reps ?? null, kg: s.kg ?? null, secs: s.secs ?? null, ...(s.type ? { type: s.type } : {}) });
 const filled = (sets, mode) => (sets || []).filter((s) => (mode === 'time' ? s.secs > 0 : s.reps > 0));
+// Serie che contano per record, volume, tendenze e muscoli: il riscaldamento resta fuori.
+const workSets = (sets, mode) => filled(sets, mode).filter((s) => !isWarmup(s));
 
 function summarizeSets(sets, mode) {
-  const f = filled(sets, mode);
-  if (!f.length) return 'nessuna serie compilata';
+  const f = workSets(sets, mode);
+  if (!f.length) return filled(sets, mode).length ? 'solo riscaldamento' : 'nessuna serie compilata';
   if (mode === 'time') {
     return f.every((s) => s.secs === f[0].secs) ? `${f.length} × ${fmtSecs(f[0].secs)}` : f.map((s) => fmtSecs(s.secs)).join(', ');
   }
@@ -170,7 +172,7 @@ function summarizeSets(sets, mode) {
 }
 
 function metrics(sets, mode) {
-  const f = filled(sets, mode);
+  const f = workSets(sets, mode);
   if (!f.length) return null;
   if (mode === 'time') return { kind: 'time', top: Math.max(...f.map((s) => s.secs)), total: f.reduce((a, s) => a + s.secs, 0) };
   const topKg = Math.max(0, ...f.map((s) => s.kg || 0));
@@ -213,7 +215,7 @@ function activitySummary(a) {
   const parts = [];
   if (sp.kind === 'strength') {
     const ex = (a.entries || []).length;
-    const sets = (a.entries || []).reduce((n, e) => n + filled(e.sets, exById(e.ex).mode).length, 0);
+    const sets = (a.entries || []).reduce((n, e) => n + workSets(e.sets, exById(e.ex).mode).length, 0);
     const vol = (a.entries || []).reduce((n, e) => n + (metrics(e.sets, exById(e.ex).mode)?.volume || 0), 0);
     parts.push(ex === 1 ? '1 esercizio' : `${ex} esercizi`, sets === 1 ? '1 serie' : `${sets} serie`);
     if (vol) parts.push(fmtKg0(vol));
@@ -268,6 +270,7 @@ const ICONS = {
   play: '<svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 3h5"/></svg>',
   plate: '<svg viewBox="0 0 24 24"><path d="M2 12h3M19 12h3M10 12h4"/><rect x="7" y="5" width="3" height="14" rx="1"/><rect x="14" y="5" width="3" height="14" rx="1"/><path d="M5 8.5v7M19 8.5v7"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M9.5 14.5l5-5M11 7l1.5-1.5a3.9 3.9 0 0 1 6 6L17 13M13 17l-1.5 1.5a3.9 3.9 0 0 1-6-6L7 11"/></svg>',
   start: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
@@ -576,7 +579,7 @@ async function renderActivity(id) {
       const barbell = !timeMode && exEquip(ex) === 'bilanciere';
       const last = lastBefore(all, entry.ex, act);
       const rows = entry.sets.map((set, si) => h('div', { class: 'setrow' },
-        h('span', { class: 'setn' }, si + 1),
+        setBadge(entry.sets, si, () => { changed(); drawEntries(); }),
         timeMode
           ? h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'numeric', min: 0, value: set.secs ?? '', placeholder: '—', 'aria-label': `Serie ${si + 1}: secondi`,
             oninput: (e) => { set.secs = num(e.target.value); changed(); } }), h('span', {}, 's'))
@@ -586,22 +589,28 @@ async function renderActivity(id) {
             oninput: (e) => { set.kg = num(e.target.value); changed(); } }), h('span', {}, 'kg')),
           barbell ? h('button', { class: 'iconbtn sm platebtn', 'aria-label': `Serie ${si + 1}: dischi da caricare`, onclick: () => openPlateSheet(set.kg, (kg) => { set.kg = kg; changed(); drawEntries(); }) }, icon('plate')) : null],
         h('button', { class: 'iconbtn sm', 'aria-label': `Elimina serie ${si + 1}`, onclick: () => { entry.sets.splice(si, 1); changed(); drawEntries(); } }, icon('close'))));
-      return h('div', { class: 'card exercise' },
+      const linked = linkedNext(act.entries, ei);
+      const superset = supersetName(act.entries, ei);
+      return h('div', { class: 'card exercise' + (superset ? ' superset' : '') + (linked ? ' linked' : '') },
+        superset ? h('div', { class: 'ss-tag' }, icon('link'), superset) : null,
         h('div', { class: 'ex-head' },
           h('button', { class: 'ex-title', onclick: () => openInfoSheet(ex) }, h('strong', {}, ex.name, icon('info')), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : ''))),
           h('button', { class: 'iconbtn sm', 'aria-label': `Togli ${ex.name}`, onclick: () => {
             if (filled(entry.sets, ex.mode).length && !confirm(`Togliere "${ex.name}" da questo allenamento?`)) return;
-            act.entries.splice(ei, 1); changed(); drawEntries();
+            act.entries.splice(ei, 1); tidySupersets(act.entries); changed(); drawEntries();
           } }, icon('trash'))),
         last ? h('p', { class: 'last small' }, `Ultima volta (${shortDate(last.date)}): `, h('strong', {}, summarizeSets(last.sets, ex.mode))) : h('p', { class: 'last small muted' }, 'Prima volta con questo esercizio'),
         suggestionBlock(all, ex, act, entry, () => { changed(); drawEntries(); }),
         h('div', { class: 'sets' }, rows),
-        h('button', { class: 'btn sm', onclick: () => {
+        h('div', { class: 'ex-foot' }, h('button', { class: 'btn sm', onclick: () => {
           const prev = entry.sets[entry.sets.length - 1];
-          entry.sets.push(prev ? { ...prev } : { reps: null, kg: null, secs: null });
+          // la nuova serie parte dai valori di quella prima; solo il drop set resta tale
+          entry.sets.push(prev ? cloneSet({ ...prev, type: prev.type === 'drop' ? 'drop' : null }) : { reps: null, kg: null, secs: null });
           changed(); drawEntries();
           exWrap.querySelectorAll('.exercise')[ei]?.querySelector('.setrow:last-child input')?.focus();
-        } }, icon('plus'), 'Serie'));
+        } }, icon('plus'), 'Serie'),
+        ei < act.entries.length - 1 ? h('button', { class: 'btn sm ss-btn', 'aria-label': linked ? `Separa ${ex.name} dall'esercizio sotto` : `Unisci ${ex.name} in superserie con l'esercizio sotto`,
+          onclick: () => { toggleSuperset(act.entries, ei); changed(); drawEntries(); } }, icon('link'), linked ? 'Separa' : 'Superserie') : null));
     }));
     if (!(act.entries || []).length) exWrap.append(h('p', { class: 'empty-box' }, 'Nessun esercizio: aggiungine qualcuno.'));
   };
@@ -1348,7 +1357,7 @@ function muscleLoad(all) {
     if (a.date < from || a.date > todayISO()) continue;
     for (const e of a.entries || []) {
       const ex = exById(e.ex);
-      const n = filled(e.sets, ex.mode).length;
+      const n = workSets(e.sets, ex.mode).length;
       if (!n) continue;
       const i = exInfo(ex);
       for (const m of i.p) load[m] = (load[m] || 0) + n;

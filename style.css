@@ -349,3 +349,19 @@ html:has(.has-rest) { scroll-padding-bottom: 96px; }
 .suggest strong { color: var(--accent); }
 .suggest .muted { margin-top: 2px; line-height: 1.35; }
 .suggest .btn { margin: 0; flex: none; }
+
+/* Tipi di serie e superserie */
+button.setn { width: 32px; height: 36px; margin: 0 -2px 0 -4px; padding: 0; border: 0; border-radius: 10px; cursor: pointer; }
+.setn.t-warmup { background: #4a3b12; color: #ffd166; }
+.setn.t-fail { background: #4d2326; color: #ff9c9c; }
+.setn.t-drop { background: #1f3550; color: #9cc8ff; }
+.settypes { margin-top: 12px; }
+.ex-foot { display: flex; justify-content: space-between; gap: 8px; }
+.ss-btn { background: transparent; box-shadow: none; color: var(--muted); }
+.ss-btn .icon { width: 17px; height: 17px; }
+.superset { border-left: 4px solid var(--accent); padding-left: 10px; }
+.stack .card.linked { margin-bottom: -10px; border-radius: var(--radius) var(--radius) 0 0; border-bottom: 1px dashed var(--line); }
+.linked + .card { border-top-left-radius: 0; border-top-right-radius: 0; }
+.stack .card.linked + .card.linked { border-radius: 0; }
+.ss-tag { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; font-weight: 700; color: var(--accent); }
+.ss-tag .icon { width: 15px; height: 15px; }
