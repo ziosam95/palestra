@@ -342,3 +342,10 @@ html:has(.has-rest) { scroll-padding-bottom: 96px; }
 .barchips .field { flex: 0 1 104px; min-height: 36px; }
 .barchips .field input { min-height: 34px; font-size: 15px; }
 .settings .block p.sheet-sub { margin: 14px 0 0; }
+
+/* Suggerimento di progressione */
+.suggest { display: flex; align-items: center; gap: 10px; margin: -2px 0 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+.suggest > div { flex: 1; min-width: 0; }
+.suggest strong { color: var(--accent); }
+.suggest .muted { margin-top: 2px; line-height: 1.35; }
+.suggest .btn { margin: 0; flex: none; }

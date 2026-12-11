@@ -2,7 +2,7 @@
 
 /* ============================================================
    Strumenti per l'allenamento: timer di recupero,
-   calcolatore dei dischi.
+   calcolatore dei dischi, suggerimento di progressione.
    Caricato prima di app.js: usa i suoi helper (h, icon, toast…)
    solo quando le funzioni vengono chiamate.
    ============================================================ */
@@ -276,4 +276,89 @@ function openPlateSheet(kg, onUse) {
       h('details', { class: 'plate-set' }, h('summary', {}, 'Bilanciere e dischi'), plateSettings(draw)));
     draw();
   });
+}
+
+/* ---------- Suggerimento di progressione ---------- */
+
+// Regola ("doppia progressione"): prima si aggiungono ripetizioni, poi peso.
+// Servono due sessioni simili; se l'ultima è andata peggio, o è lontana, si ripete senza aumentare.
+const PROG = { reps: 12, repsBigJump: 15, restart: 8, bodyReps: 20, secs: 120, pauseDays: 30 };
+
+function suggestNext(all, ex, act) {
+  if (act.date < todayISO()) return null;      // niente consigli sugli allenamenti passati
+  const [prev, last] = sessionsBefore(all, ex.id, act).slice(-2);
+  if (!last || prev.m.kind !== last.m.kind) return null;
+  const sets = filled(last.sets, ex.mode).filter((s) => !isWarmup(s)).map(cloneSet);
+  const result = (why, next = sets) => ({ why, sets: next });
+
+  if (addDays(last.date, PROG.pauseDays) < act.date) return result('È passato più di un mese: riparti da dove eri, senza aumentare.');
+  if (trend(last.m, prev.m) < 0) return result('L\'ultima volta è andata un po\' peggio della precedente: ripeti prima di aumentare.');
+
+  if (last.m.kind === 'time') {
+    const low = Math.min(...sets.map((s) => s.secs));
+    if (low >= PROG.secs) return result(`Tieni già ${fmtSecs(PROG.secs)} in ogni serie: più che il tempo, conviene provare una variante più difficile.`, null);
+    return result('Hai tenuto il ritmo nelle ultime due volte: prova 5 secondi in più nelle serie più brevi.',
+      sets.map((s) => ({ ...s, secs: Math.max(s.secs, low + 5) })));
+  }
+
+  // Contano le serie col peso più alto; le altre (piramidi, drop set) restano come sono.
+  const isTop = (s) => (s.kg || 0) === last.m.topKg && s.type !== 'drop';
+  const top = sets.filter(isTop);
+  if (!top.length) return null;
+  const low = Math.min(...top.map((s) => s.reps));
+  const oneMore = () => sets.map((s) => (isTop(s) ? { ...s, reps: Math.max(s.reps, low + 1) } : s));
+
+  if (last.m.kind === 'reps') {
+    if (low >= PROG.bodyReps) return result(`Fai già ${PROG.bodyReps} ripetizioni in ogni serie: conviene provare una variante più difficile.`, null);
+    return result('Hai tenuto il ritmo nelle ultime due volte: prova 1 ripetizione in più nelle serie più basse.', oneMore());
+  }
+
+  const eq = exEquip(ex);
+  const plates = barPref().plates;
+  const step = eq === 'manubri' ? 2 : eq === 'bilanciere' && plates.length ? Math.min(...plates) * 2 : 2.5;
+  // se lo scatto di peso è grande rispetto al carico, servono più ripetizioni prima di salire
+  const goal = eq !== 'corpo' && step / last.m.topKg > 0.1 ? PROG.repsBigJump : PROG.reps;
+  if (low >= goal) {
+    return result(`Hai fatto almeno ${goal} ripetizioni in tutte le serie più pesanti: prova ${nfKg.format(step)} kg in più, ripartendo da ${PROG.restart} ripetizioni.`,
+      sets.map((s) => (isTop(s) ? { ...s, kg: s.kg + step, reps: PROG.restart } : s)));
+  }
+  return result(`Stesso peso, 1 ripetizione in più nelle serie più basse: il peso si aumenta quando arrivi a ${goal} in tutte.`, oneMore());
+}
+
+// Mette i valori proposti nelle serie di lavoro, senza toccare il riscaldamento e le serie in più.
+function applySuggestion(sets, proposed) {
+  const out = sets.map((s) => ({ ...s }));
+  const work = out.filter((s) => !isWarmup(s));
+  proposed.forEach((p, i) => {
+    if (work[i]) Object.assign(work[i], { reps: p.reps, kg: p.kg, secs: p.secs }); else out.push({ ...p });
+  });
+  return out;
+}
+
+const suggestUndo = new WeakMap();   // allenamento aperto → serie prima del tocco, per poter annullare
+function suggestionBlock(all, ex, act, entry, refresh) {
+  const sug = suggestNext(all, ex, act);
+  if (!sug) return null;
+  const sameSets = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const set = (sets) => { entry.sets = sets; refresh(); };
+  let button = null;
+  if (sug.sets) {
+    const undo = suggestUndo.get(entry);
+    if (undo && sameSets(entry.sets, undo.after)) {
+      button = h('button', { class: 'btn sm', onclick: () => {
+        suggestUndo.delete(entry);
+        if (!sameSets(entry.sets, undo.after)) { toast('Hai già cambiato le serie: le lascio così'); refresh(); return; }
+        set(undo.before);
+      } }, 'Annulla');
+    } else if (!sameSets(applySuggestion(entry.sets, sug.sets), entry.sets)) {
+      button = h('button', { class: 'btn sm', 'aria-label': `Usa il suggerimento per ${ex.name}`, onclick: () => {
+        const before = entry.sets, after = applySuggestion(before, sug.sets);
+        suggestUndo.set(entry, { before, after: after.map((s) => ({ ...s })) });
+        set(after);
+      } }, 'Usa');
+    }
+  }
+  return h('div', { class: 'suggest small' },
+    h('div', {}, sug.sets ? ['Suggerimento: ', h('strong', {}, summarizeSets(sug.sets, ex.mode))] : h('strong', {}, 'Suggerimento'), h('div', { class: 'muted' }, sug.why)),
+    button);
 }

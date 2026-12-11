@@ -151,6 +151,9 @@ const shortDate = (s) => fmtShort.format(parseISO(s));
 
 /* ---------- Serie e metriche ---------- */
 
+// Tipo di serie (facoltativo): senza "type" è una serie normale.
+const isWarmup = (s) => s.type === 'warmup';
+const cloneSet = (s) => ({ reps: s.reps ?? null, kg: s.kg ?? null, secs: s.secs ?? null, ...(s.type ? { type: s.type } : {}) });
 const filled = (sets, mode) => (sets || []).filter((s) => (mode === 'time' ? s.secs > 0 : s.reps > 0));
 
 function summarizeSets(sets, mode) {
@@ -201,10 +204,9 @@ function history(all, exId) {
   }
   return out.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : x.created - y.created));
 }
-function lastBefore(all, exId, act) {
-  const hst = history(all, exId).filter((s) => s.actId !== act.id && (s.date < act.date || (s.date === act.date && s.created < act.created)));
-  return hst[hst.length - 1] || null;
-}
+// Sessioni dello stesso esercizio precedenti a questa attività, dalla più vecchia alla più recente
+const sessionsBefore = (all, exId, act) => history(all, exId).filter((s) => s.actId !== act.id && (s.date < act.date || (s.date === act.date && s.created < act.created)));
+const lastBefore = (all, exId, act) => sessionsBefore(all, exId, act).pop() || null;
 
 function activitySummary(a) {
   const sp = sportById(a.sport);
@@ -592,6 +594,7 @@ async function renderActivity(id) {
             act.entries.splice(ei, 1); changed(); drawEntries();
           } }, icon('trash'))),
         last ? h('p', { class: 'last small' }, `Ultima volta (${shortDate(last.date)}): `, h('strong', {}, summarizeSets(last.sets, ex.mode))) : h('p', { class: 'last small muted' }, 'Prima volta con questo esercizio'),
+        suggestionBlock(all, ex, act, entry, () => { changed(); drawEntries(); }),
         h('div', { class: 'sets' }, rows),
         h('button', { class: 'btn sm', onclick: () => {
           const prev = entry.sets[entry.sets.length - 1];
@@ -647,7 +650,7 @@ async function renderPicker(id) {
   const confirmBtn = h('button', { class: 'btn primary wide', disabled: true, onclick: async () => {
     for (const exId of selected) {
       const last = lastBefore(all, exId, act);
-      const sets = last ? last.sets.map((s) => ({ reps: s.reps ?? null, kg: s.kg ?? null, secs: s.secs ?? null })) : [{ reps: null, kg: null, secs: null }];
+      const sets = last ? last.sets.map(cloneSet) : [{ reps: null, kg: null, secs: null }];
       act.entries.push({ ex: exId, sets });
     }
     await putRec('activities', act);
