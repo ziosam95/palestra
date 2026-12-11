@@ -164,3 +164,46 @@ async function renderPlan(id) {
       dirty = false; clearTimeout(timer); await delRec('plans', plan.id); toast('Scheda eliminata'); go('#/programmi', true);
     } }, icon('trash'), 'Elimina scheda'));
 }
+
+/* ---------- Esercizi alternativi ---------- */
+
+// Stessi muscoli principali e stesso modo di misurare; in cima i più simili.
+function alternatives(ex, limit = 6) {
+  const a = exInfo(ex);
+  if (!a.p.length) return [];
+  return EXERCISES.filter((x) => x.id !== ex.id && x.mode === ex.mode).map((x) => {
+    const b = exInfo(x);
+    const main = a.p.filter((m) => b.p.includes(m)).length;
+    const help = a.s.filter((m) => b.s.includes(m)).length;
+    // muscoli principali in comune rispetto al totale dei due esercizi, più un piccolo peso ai secondari
+    return { ex: x, main, points: main / new Set([...a.p, ...b.p]).size + 0.1 * help };
+  }).filter((x) => x.main > 0).sort((x, y) => y.points - x.points).slice(0, limit).map((x) => x.ex);
+}
+function alternativeList(ex, pick, exclude = new Set()) {
+  return alternatives(ex, 6 + exclude.size).filter((x) => !exclude.has(x.id)).slice(0, 6).map((x) => h('button', { class: 'pick', onclick: () => pick(x) },
+    h('span', { class: 'pick-name' }, x.name, h('span', { class: 'muted small block-line' }, [EQUIP[exEquip(x)], muscleNames(exInfo(x).p)].filter(Boolean).join(' · '))), icon('next')));
+}
+function alternativesCard(ex) {
+  const list = alternativeList(ex, openInfoSheet);
+  return list.length ? h('details', { class: 'card alts' }, h('summary', {}, 'Esercizi alternativi'),
+    h('p', { class: 'muted small' }, 'Allenano gli stessi muscoli principali. Utili se una macchina è occupata o per cambiare.'), list) : null;
+}
+
+function openSwapSheet(act, ei, all, refresh) {
+  const entry = act.entries[ei], ex = exById(entry.ex);
+  openSheet((sheet, close) => {
+    const list = alternativeList(ex, (alt) => {
+      const compiled = filled(entry.sets, ex.mode).length;
+      if (compiled && !confirm(`Sostituire "${ex.name}" con "${alt.name}"? Le serie già scritte per "${ex.name}" in questo allenamento vengono tolte.`)) return;
+      const last = lastBefore(all, alt.id, act);
+      entry.ex = alt.id;
+      entry.sets = last ? last.sets.map(cloneSet) : entry.sets.map((s) => ({ ...cloneSet(s), kg: null }));   // peso da scegliere: l'esercizio è diverso
+      close(); refresh(); toast(`Ora: ${alt.name}`);
+    }, new Set(act.entries.map((e) => e.ex)));
+    sheet.append(
+      h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+      h('div', { class: 'sheet-head' }, h('h2', { class: 'sheet-title' }, `Al posto di ${ex.name}`), h('button', { class: 'iconbtn sm', 'aria-label': 'Chiudi', onclick: close }, icon('close'))),
+      ...(list.length ? [h('p', { class: 'small muted' }, 'Esercizi con gli stessi muscoli principali. Cambia solo questo allenamento.'), ...list]
+        : [h('p', { class: 'empty-box' }, exInfo(ex).p.length ? 'Non ho trovato esercizi simili.' : 'Per trovare alternative, indica prima i muscoli nella scheda dell\'esercizio.')]));
+  });
+}

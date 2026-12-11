@@ -281,6 +281,7 @@ const ICONS = {
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 3h5"/></svg>',
   plate: '<svg viewBox="0 0 24 24"><path d="M2 12h3M19 12h3M10 12h4"/><rect x="7" y="5" width="3" height="14" rx="1"/><rect x="14" y="5" width="3" height="14" rx="1"/><path d="M5 8.5v7M19 8.5v7"/></svg>',
   link: '<svg viewBox="0 0 24 24"><path d="M9.5 14.5l5-5M11 7l1.5-1.5a3.9 3.9 0 0 1 6 6L17 13M13 17l-1.5 1.5a3.9 3.9 0 0 1-6-6L7 11"/></svg>',
+  swap: '<svg viewBox="0 0 24 24"><path d="M4 8.5h15M15.5 5l3.5 3.5-3.5 3.5M20 15.5H5M8.5 12L5 15.5 8.5 19"/></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6"/></svg>',
   start: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>',
@@ -613,6 +614,7 @@ async function renderActivity(id) {
         superset ? h('div', { class: 'ss-tag' }, icon('link'), superset) : null,
         h('div', { class: 'ex-head' },
           h('button', { class: 'ex-title', onclick: () => openInfoSheet(ex) }, h('strong', {}, ex.name, icon('info')), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : ''))),
+          h('button', { class: 'iconbtn sm', 'aria-label': `Sostituisci ${ex.name}`, onclick: () => openSwapSheet(act, ei, all, () => { changed(); drawEntries(); }) }, icon('swap')),
           h('button', { class: 'iconbtn sm', 'aria-label': `Togli ${ex.name}`, onclick: () => {
             if (filled(entry.sets, ex.mode).length && !confirm(`Togliere "${ex.name}" da questo allenamento?`)) return;
             act.entries.splice(ei, 1); tidySupersets(act.entries); changed(); drawEntries();
@@ -1255,6 +1257,10 @@ function infoContent(ex, { page = false } = {}) {
 
   // Video
   out.push(h('a', { class: 'btn wide video', href: videoURL(ex), target: '_blank', rel: 'noopener' }, icon('play'), 'Guarda un video (YouTube)'));
+
+  // Alternative
+  const alts = alternativesCard(ex);
+  if (alts) out.push(alts);
 
   // Note e foto personali
   out.push(personalBlock(ex));
