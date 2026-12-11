@@ -264,6 +264,10 @@ const ICONS = {
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
   play: '<svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 3h5"/></svg>',
+  start: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
 };
 const icon = (name) => h('span', { class: 'icon', 'aria-hidden': 'true', html: ICONS[name] });
 
@@ -597,7 +601,7 @@ async function renderActivity(id) {
   };
   drawEntries();
 
-  const screen = h('section', { class: 'screen activity', style: `--sport:${sportColor(sp)}` },
+  const screen = h('section', { class: 'screen activity' + (sp.kind === 'strength' ? ' has-rest' : ''), style: `--sport:${sportColor(sp)}` },
     topbar(`#/giorno/${act.date}`, sp.name, status),
     h('p', { class: 'muted subhead' }, h('span', { class: 'dot' }), cap(fmtLong.format(parseISO(act.date)))),
     sp.kind === 'strength' ? h('div', { class: 'block' },
@@ -610,7 +614,8 @@ async function renderActivity(id) {
     h('button', { class: 'btn danger wide', onclick: async () => {
       if (!confirm(`Eliminare questa attività (${sp.name})?`)) return;
       dirty = false; await delRec('activities', id); toast('Attività eliminata'); go(`#/giorno/${act.date}`, true);
-    } }, icon('trash'), 'Elimina attività'));
+    } }, icon('trash'), 'Elimina attività'),
+    sp.kind === 'strength' ? restBarView() : null);
   return screen;
 }
 
