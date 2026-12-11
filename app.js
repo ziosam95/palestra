@@ -265,6 +265,7 @@ const ICONS = {
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
   play: '<svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 3h5"/></svg>',
+  plate: '<svg viewBox="0 0 24 24"><path d="M2 12h3M19 12h3M10 12h4"/><rect x="7" y="5" width="3" height="14" rx="1"/><rect x="14" y="5" width="3" height="14" rx="1"/><path d="M5 8.5v7M19 8.5v7"/></svg>',
   start: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
@@ -570,6 +571,7 @@ async function renderActivity(id) {
     exWrap.replaceChildren(...(act.entries || []).map((entry, ei) => {
       const ex = exById(entry.ex);
       const timeMode = ex.mode === 'time';
+      const barbell = !timeMode && exEquip(ex) === 'bilanciere';
       const last = lastBefore(all, entry.ex, act);
       const rows = entry.sets.map((set, si) => h('div', { class: 'setrow' },
         h('span', { class: 'setn' }, si + 1),
@@ -579,7 +581,8 @@ async function renderActivity(id) {
           : [h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'numeric', min: 0, value: set.reps ?? '', placeholder: '—', 'aria-label': `Serie ${si + 1}: ripetizioni`,
             oninput: (e) => { set.reps = num(e.target.value); changed(); } }), h('span', {}, 'rip.')),
           h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'decimal', min: 0, step: 'any', value: set.kg != null ? String(set.kg).replace('.', ',') : '', placeholder: '—', 'aria-label': `Serie ${si + 1}: peso in kg`,
-            oninput: (e) => { set.kg = num(e.target.value); changed(); } }), h('span', {}, 'kg'))],
+            oninput: (e) => { set.kg = num(e.target.value); changed(); } }), h('span', {}, 'kg')),
+          barbell ? h('button', { class: 'iconbtn sm platebtn', 'aria-label': `Serie ${si + 1}: dischi da caricare`, onclick: () => openPlateSheet(set.kg, (kg) => { set.kg = kg; changed(); drawEntries(); }) }, icon('plate')) : null],
         h('button', { class: 'iconbtn sm', 'aria-label': `Elimina serie ${si + 1}`, onclick: () => { entry.sets.splice(si, 1); changed(); drawEntries(); } }, icon('close'))));
       return h('div', { class: 'card exercise' },
         h('div', { class: 'ex-head' },
@@ -1441,6 +1444,7 @@ async function exportBackup(progress) {
   const [sports, exercises, activities, photos] = await Promise.all(['sports', 'exercises', 'activities', 'photos'].map((s) => getAll(s)));
   const meta = {
     app: 'palestra', version: 1, exported: new Date().toISOString(), goal: weeklyGoal(),
+    prefs: Object.fromEntries([REST_KEY, BAR_KEY].map((k) => [k, localStorage.getItem(k)]).filter(([, v]) => v)),
     sports,
     exercises: exercises.map(({ photo, ...x }) => (photo ? { ...x, photoFile: `esercizi/${x.id}.jpg` } : x)),
     activities: activities.map(({ id, ...a }) => a),
@@ -1472,6 +1476,8 @@ async function importBackup(file, progress) {
     if (!cur.photo && photo) { cur.photo = photo; changed = true; }
     if (changed) await putRec('exercises', cur);
   }
+  // preferenze del timer e dei dischi: solo se qui non sono ancora state scelte
+  for (const k of [REST_KEY, BAR_KEY]) if (typeof meta.prefs?.[k] === 'string' && !localStorage.getItem(k)) localStorage.setItem(k, meta.prefs[k]);
   await loadCatalog();
   const existing = await getAll('activities');
   const seen = new Set(existing.map((a) => `${a.date}|${a.created}`));
@@ -1557,6 +1563,10 @@ async function renderSettings() {
         h('button', { class: 'iconbtn', 'aria-label': 'Un giorno in meno', onclick: () => setGoal(-1) }, '−'),
         goalVal, h('span', { class: 'muted' }, 'giorni'),
         h('button', { class: 'iconbtn', 'aria-label': 'Un giorno in più', onclick: () => setGoal(1) }, '+'))),
+    h('div', { class: 'block' },
+      h('h2', {}, 'Bilanciere e dischi'),
+      h('p', { class: 'muted' }, 'Servono al calcolatore: negli esercizi con bilanciere, tocca l\'icona dei dischi accanto al peso.'),
+      plateSettings()),
     h('div', { class: 'block' },
       h('h2', {}, 'Blocco con PIN'),
       h('p', { class: 'muted' }, hasPin ? '✓ Attivo: chiede il PIN quando apri l\'app e dopo 1 minuto passato in un\'altra app.' : 'Chiede un PIN di 4–6 cifre ogni volta che apri l\'app.'),

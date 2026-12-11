@@ -1,7 +1,8 @@
 'use strict';
 
 /* ============================================================
-   Strumenti per l'allenamento: timer di recupero.
+   Strumenti per l'allenamento: timer di recupero,
+   calcolatore dei dischi.
    Caricato prima di app.js: usa i suoi helper (h, icon, toast…)
    solo quando le funzioni vengono chiamate.
    ============================================================ */
@@ -175,3 +176,104 @@ try {
   if (saved && (saved.left != null || Date.now() - saved.end < 10 * 60 * 1000)) setRest(saved);
   else localStorage.removeItem(REST_RUN_KEY);
 } catch { localStorage.removeItem(REST_RUN_KEY); }
+
+/* ---------- Calcolatore dei dischi ---------- */
+
+const BAR_KEY = 'palestra-bilanciere';
+const PLATES = [25, 20, 15, 10, 5, 2.5, 1.25];
+const BARS = [20, 15, 10];
+const barPref = () => {
+  const p = readPref(BAR_KEY, { bar: 20, plates: PLATES });
+  return { bar: p.bar >= 0 ? +p.bar : 20, plates: PLATES.filter((x) => Array.isArray(p.plates) && p.plates.includes(x)) };
+};
+const nfKg = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 });
+const fmtKg2 = (n) => `${nfKg.format(n)} kg`;
+
+// Dischi per lato per arrivare a `kg`, o al peso componibile più vicino (a parità, il più leggero).
+// Lavora in passi da 1,25 kg: con dischi diversi la scelta "sempre il più grande" può sbagliare (30 = 15 + 15).
+function platesFor(kg, { bar, plates }) {
+  const side = Math.max(0, (kg - bar) / 2);
+  const units = plates.map((p) => p / 1.25);
+  const top = Math.ceil(side / 1.25) + (units.length ? Math.max(...units) : 0);
+  const count = [0], pick = [null];
+  for (let i = 1; i <= top; i++) {
+    count[i] = Infinity; pick[i] = null;
+    units.forEach((u, k) => { if (u <= i && count[i - u] + 1 < count[i]) { count[i] = count[i - u] + 1; pick[i] = k; } });
+  }
+  let best = 0;
+  for (let i = 1; i <= top; i++) if (count[i] < Infinity && Math.abs(i * 1.25 - side) < Math.abs(best * 1.25 - side) - 1e-9) best = i;
+  const list = [];
+  for (let i = best; i > 0; i -= units[pick[i]]) list.push(plates[pick[i]]);
+  const total = bar + best * 2.5;
+  return { list: list.sort((a, b) => b - a), total, exact: Math.abs(total - kg) < 0.001 };
+}
+
+function platesDrawing(list, bar) {
+  const SIZE = { 25: 96, 20: 88, 15: 78, 10: 66, 5: 52, 2.5: 42, 1.25: 34 };
+  const step = 34, x0 = 52, w = Math.max(300, x0 + list.length * step + 40), mid = 54;
+  return sv('svg', { class: 'plates', viewBox: `0 0 ${w} 108`, role: 'img', 'aria-label': `Un lato del bilanciere: ${list.length ? list.map(fmtKg2).join(', ') : 'nessun disco'}` },
+    sv('rect', { class: 'p-bar', x: 0, y: mid - 4, width: x0, height: 8 }),
+    sv('rect', { class: 'p-bar', x: x0 - 10, y: mid - 13, width: 8, height: 26, rx: 2 }),
+    sv('rect', { class: 'p-bar', x: x0 - 2, y: mid - 7, width: w - x0 - 4, height: 14, rx: 3 }),
+    list.map((p, i) => [
+      sv('rect', { class: 'p-plate', x: x0 + i * step, y: mid - SIZE[p] / 2, width: step - 3, height: SIZE[p], rx: 5 }),
+      sv('text', { class: 'p-text', x: x0 + i * step + (step - 3) / 2, y: mid + 4.5 }, nfKg.format(p))]).flat(),
+    list.length ? null : sv('text', { class: 'p-none', x: x0 + 12, y: mid + 30 }, `solo bilanciere (${fmtKg2(bar)})`));
+}
+
+// Scelta di bilanciere e dischi: la stessa in Impostazioni e nel foglio del calcolatore.
+function plateSettings(onChange = () => {}) {
+  const box = h('div');
+  const save = (patch) => { writePref(BAR_KEY, { ...barPref(), ...patch }); onChange(); };
+  const drawChips = () => {
+    const pref = barPref();
+    const custom = !BARS.includes(pref.bar);
+    const own = h('input', { type: 'text', inputmode: 'decimal', maxlength: 5, value: custom ? nfKg.format(pref.bar) : '', placeholder: 'Altro', 'aria-label': 'Peso del bilanciere personalizzato in kg',
+      oninput: (e) => { const n = num(e.target.value); if (n == null || n > 100) return; save({ bar: n }); box.querySelectorAll('.barchip').forEach((b) => b.classList.toggle('on', +b.dataset.kg === n)); } });
+    box.replaceChildren(
+      h('p', { class: 'sheet-sub' }, 'Peso del bilanciere'),
+      h('div', { class: 'chips small-chips barchips' },
+        BARS.map((b) => h('button', { type: 'button', class: 'chip barchip' + (pref.bar === b ? ' on' : ''), 'data-kg': b, onclick: () => { save({ bar: b }); drawChips(); } }, fmtKg2(b))),
+        h('label', { class: 'field' }, own, h('span', {}, 'kg'))),
+      h('p', { class: 'sheet-sub' }, 'Dischi disponibili (kg)'),
+      h('div', { class: 'chips small-chips' }, PLATES.map((p) => {
+        const on = pref.plates.includes(p);
+        return h('button', { type: 'button', class: 'chip' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: () => {
+          save({ plates: on ? pref.plates.filter((x) => x !== p) : PLATES.filter((x) => x === p || pref.plates.includes(x)) }); drawChips();
+        } }, nfKg.format(p));
+      })));
+  };
+  drawChips();
+  return box;
+}
+
+function openPlateSheet(kg, onUse) {
+  openSheet((sheet, close) => {
+    const result = h('div', { class: 'plate-result', 'aria-live': 'polite' });
+    const input = h('input', { type: 'text', inputmode: 'decimal', maxlength: 6, value: kg != null ? nfKg.format(kg) : '', placeholder: '—', 'aria-label': 'Peso totale in kg', oninput: () => draw() });
+    const draw = () => {
+      const pref = barPref(), want = num(input.value);
+      if (!want) { result.replaceChildren(h('p', { class: 'muted' }, 'Scrivi il peso totale, bilanciere compreso.')); return; }
+      if (want > 1000) { result.replaceChildren(h('p', { class: 'muted' }, 'Questo peso è troppo alto per il calcolo.')); return; }
+      const { list, total, exact } = platesFor(want, pref);
+      const groups = PLATES.map((p) => [p, list.filter((x) => x === p).length]).filter(([, n]) => n);
+      const parts = [];
+      if (want < pref.bar) parts.push(h('p', { class: 'plate-warn' }, `${fmtKg2(want)} è meno del bilanciere da solo (${fmtKg2(pref.bar)}). Scegli un bilanciere più leggero qui sotto, oppure usa i manubri.`));
+      else {
+        if (!exact) parts.push(h('p', { class: 'plate-warn' }, `Con i tuoi dischi ${fmtKg2(want)} non si può fare. Il più vicino è `, h('strong', {}, fmtKg2(total)), '.'));
+        parts.push(platesDrawing(list, pref.bar),
+          h('p', { class: 'plate-text' }, list.length ? ['Per lato: ', h('strong', {}, groups.map(([p, n]) => (n > 1 ? `${n} × ${nfKg.format(p)}` : nfKg.format(p))).join(' + ') + ' kg')] : 'Nessun disco: solo il bilanciere.'));
+      }
+      if (total !== kg && onUse && want >= pref.bar) parts.push(h('button', { class: 'btn primary wide', onclick: () => { close(); onUse(total); } }, `Usa ${fmtKg2(total)} nella serie`));
+      result.replaceChildren(...parts);
+    };
+    sheet.append(
+      h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+      h('h2', { class: 'sheet-title' }, 'Dischi da caricare'),
+      h('p', { class: 'small muted' }, 'Il peso della serie comprende anche il bilanciere.'),
+      h('div', { class: 'dur' }, input, h('span', { class: 'muted' }, 'kg in totale')),
+      result,
+      h('details', { class: 'plate-set' }, h('summary', {}, 'Bilanciere e dischi'), plateSettings(draw)));
+    draw();
+  });
+}

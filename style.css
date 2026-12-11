@@ -324,3 +324,21 @@ html:has(.has-rest) { scroll-padding-bottom: 96px; }
 .rest-btn, .rest-shift { background: var(--bg); border: 1px solid var(--line); }
 .rest-shift { width: 48px; height: 44px; border-radius: 12px; font-weight: 650; cursor: pointer; flex: none; }
 .rest-shift:active { background: var(--line); }
+
+/* Calcolatore dei dischi */
+.platebtn { width: 32px; margin: 0 -4px; color: var(--accent); }
+.setrow:has(.platebtn) { gap: 7px; }
+.setrow:has(.platebtn) .field { padding-right: 8px; }
+.setrow:has(.platebtn) .field input { padding: 0 2px 0 8px; }
+.plates { display: block; width: 100%; height: auto; max-height: 150px; margin: 14px 0 4px; }
+.p-bar { fill: #5b6760; }
+.p-plate { fill: var(--accent); }
+.p-text { fill: var(--accent-ink); font: 700 12px var(--sans); text-anchor: middle; }
+.p-none { fill: var(--muted); font: 13px var(--sans); }
+.plate-text { margin: 6px 0 0; font-size: 17px; text-align: center; }
+.plate-warn { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); }
+.plate-set { margin-top: 18px; }
+.plate-set summary { cursor: pointer; font-weight: 650; padding: 6px 0; }
+.barchips .field { flex: 0 1 104px; min-height: 36px; }
+.barchips .field input { min-height: 34px; font-size: 15px; }
+.settings .block p.sheet-sub { margin: 14px 0 0; }
