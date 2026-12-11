@@ -1,7 +1,7 @@
 // Funziona offline: prova prima la rete (così prendi gli aggiornamenti), altrimenti usa la copia salvata.
 importScripts('esercizi.js');   // per sapere quali immagini degli esercizi salvare
 const CACHE = 'palestra-v10';
-const SHELL = ['./', 'index.html', 'app.js', 'esercizi.js', 'strumenti.js', 'riepiloghi.js', 'programmi.js', 'peso.js', 'style.css', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'app.js', 'esercizi.js', 'strumenti.js', 'riepiloghi.js', 'programmi.js', 'peso.js', 'esporta.js', 'style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
   ...Object.keys(EX_INFO).flatMap(exImages)];
 

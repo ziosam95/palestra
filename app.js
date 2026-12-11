@@ -1646,6 +1646,7 @@ async function renderSettings() {
       h('p', { class: 'muted' }, 'Scegli un file di backup di questa app. Non cancella nulla: aggiunge solo ciò che manca.'),
       h('button', { class: 'btn wide', onclick: () => { pickingFiles = true; importInput.click(); } }, 'Importa un backup'),
       importInput),
+    csvBlock(),
     h('details', { class: 'block credits' },
       h('summary', {}, 'Crediti delle immagini'),
       h('p', { class: 'small muted' }, 'Le immagini degli esercizi hanno licenze libere. Sono state ridimensionate e convertite e restano sotto le licenze originali.'),
