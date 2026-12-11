@@ -183,6 +183,7 @@ function metrics(sets, mode) {
     topReps: Math.max(...f.map((s) => s.reps)),
     totalReps: f.reduce((a, s) => a + s.reps, 0),
     volume: f.reduce((a, s) => a + s.reps * (s.kg || 0), 0),
+    oneRM: Math.max(...f.map(oneRM)),
   };
 }
 // Punteggio per confrontare due sessioni: prima il peso, poi le ripetizioni.
@@ -317,6 +318,7 @@ async function route() {
     else if ((m = hash.match(/^#\/giorno\/(\d{4}-\d{2}-\d{2})$/)) && isValidISO(m[1])) screen = await renderDay(m[1]);
     else if ((m = hash.match(/^#\/attivita\/(\d+)\/esercizi$/))) screen = await renderPicker(+m[1]);
     else if ((m = hash.match(/^#\/attivita\/(\d+)$/))) screen = await renderActivity(+m[1]);
+    else if ((m = hash.match(/^#\/riepilogo\/(settimana|mese|anno)\/(\d{4}-\d{2}-\d{2})$/)) && isValidISO(m[2])) screen = await renderRecap(m[1], m[2]);
     else if (hash === '#/statistiche') screen = await renderStats();
     else if ((m = hash.match(/^#\/esercizio\/([\w-]+)$/))) screen = await renderExercise(m[1]);
     else if ((m = hash.match(/^#\/scheda\/([\w-]+)$/))) screen = await renderInfo(m[1]);
@@ -572,6 +574,7 @@ async function renderActivity(id) {
 
   // Esercizi e serie
   const exWrap = h('div', { class: 'stack' });
+  const tools = h('div', { class: 'row' });   // pulsanti che servono solo se c'è almeno un esercizio
   const drawEntries = () => {
     exWrap.replaceChildren(...(act.entries || []).map((entry, ei) => {
       const ex = exById(entry.ex);
@@ -612,8 +615,10 @@ async function renderActivity(id) {
         ei < act.entries.length - 1 ? h('button', { class: 'btn sm ss-btn', 'aria-label': linked ? `Separa ${ex.name} dall'esercizio sotto` : `Unisci ${ex.name} in superserie con l'esercizio sotto`,
           onclick: () => { toggleSuperset(act.entries, ei); changed(); drawEntries(); } }, icon('link'), linked ? 'Separa' : 'Superserie') : null));
     }));
+    tools.hidden = !(act.entries || []).length;
     if (!(act.entries || []).length) exWrap.append(h('p', { class: 'empty-box' }, 'Nessun esercizio: aggiungine qualcuno.'));
   };
+  tools.append(h('button', { class: 'btn', onclick: () => openWorkoutRecap(all, act) }, icon('stats'), 'Riepilogo'));
   drawEntries();
 
   const screen = h('section', { class: 'screen activity' + (sp.kind === 'strength' ? ' has-rest' : ''), style: `--sport:${sportColor(sp)}` },
@@ -622,7 +627,8 @@ async function renderActivity(id) {
     sp.kind === 'strength' ? h('div', { class: 'block' },
       h('h2', {}, 'Esercizi'),
       exWrap,
-      h('a', { class: 'btn primary wide', href: `#/attivita/${id}/esercizi` }, icon('plus'), 'Aggiungi esercizi')) : null,
+      h('a', { class: 'btn primary wide', href: `#/attivita/${id}/esercizi` }, icon('plus'), 'Aggiungi esercizi'),
+      tools) : null,
     duration,
     sp.kind === 'cardio' ? h('div', { class: 'block' }, h('h2', {}, 'Sforzo (facoltativo)'), effortRow) : null,
     h('div', { class: 'block' }, h('h2', {}, 'Commento (facoltativo)'), note),
@@ -959,6 +965,25 @@ function deltaBadge(cur, prev, { pct = false, label }) {
   return h('span', { class: 'delta ' + (diff > 0 ? 'up' : 'down') }, diff > 0 ? '▲ ' : '▼ ', pct ? (diff > 0 ? '+' : '') + txt : `${diff > 0 ? '+' : '−'}${txt}`, ` vs ${label}`);
 }
 
+// Quante volte e per quanto tempo si è fatto ogni sport
+function sportBars(list) {
+  const bySport = new Map();
+  for (const a of list) {
+    const s = bySport.get(a.sport) || { n: 0, min: 0 };
+    s.n++; s.min += a.duration || 0; bySport.set(a.sport, s);
+  }
+  const maxN = Math.max(1, ...[...bySport.values()].map((s) => s.n));
+  return [...bySport.entries()].sort((a, b) => b[1].n - a[1].n).map(([id, s]) => {
+    const sp = sportById(id);
+    return h('div', { class: 'srow' },
+      h('div', { class: 'srow-head' }, h('span', { class: 'dot', style: `background:${sportColor(sp)}` }), h('span', {}, sp.name),
+        h('span', { class: 'muted small' }, (s.n === 1 ? '1 volta' : `${s.n} volte`) + (s.min ? ` · ${fmtMin(s.min)}` : ''))),
+      h('div', { class: 'sbar' }, h('span', { style: `width:${(s.n / maxN) * 100}%;background:${sportColor(sp)}` })));
+  });
+}
+const trendBadge = (t, hasPrev) => (!hasPrev ? h('span', { class: 'delta flat' }, 'nuovo')
+  : t > 0 ? h('span', { class: 'delta up' }, '▲ meglio') : t < 0 ? h('span', { class: 'delta down' }, '▼ peggio') : h('span', { class: 'delta flat' }, '= uguale'));
+
 async function renderStats() {
   const all = await getAll('activities');
   const now = new Date();
@@ -996,20 +1021,7 @@ async function renderStats() {
   }
   const streak = streakWeeks(dates);
 
-  // Sport di questo mese
-  const bySport = new Map();
-  for (const a of cur.list) {
-    const s = bySport.get(a.sport) || { n: 0, min: 0 };
-    s.n++; s.min += a.duration || 0; bySport.set(a.sport, s);
-  }
-  const maxN = Math.max(1, ...[...bySport.values()].map((s) => s.n));
-  const sportRows = [...bySport.entries()].sort((a, b) => b[1].n - a[1].n).map(([id, s]) => {
-    const sp = sportById(id);
-    return h('div', { class: 'srow' },
-      h('div', { class: 'srow-head' }, h('span', { class: 'dot', style: `background:${sportColor(sp)}` }), h('span', {}, sp.name),
-        h('span', { class: 'muted small' }, (s.n === 1 ? '1 volta' : `${s.n} volte`) + (s.min ? ` · ${fmtMin(s.min)}` : ''))),
-      h('div', { class: 'sbar' }, h('span', { style: `width:${(s.n / maxN) * 100}%;background:${sportColor(sp)}` })));
-  });
+  const sportRows = cur.list.length ? sportBars(cur.list) : [];
 
   // Esercizi: ultimo risultato e tendenza
   const exIds = new Set();
@@ -1021,13 +1033,12 @@ async function renderStats() {
     const isPR = hst.length > 1 && hst.slice(0, -1).every((s) => score(last.m) > score(s.m));
     return { exId, last, t: trend(last.m, before?.m), isPR, n: hst.length };
   }).filter(Boolean).sort((a, b) => (a.last.date < b.last.date ? 1 : -1));
-  const trendEl = (t, hasPrev) => (!hasPrev ? h('span', { class: 'delta flat' }, 'nuovo')
-    : t > 0 ? h('span', { class: 'delta up' }, '▲ meglio') : t < 0 ? h('span', { class: 'delta down' }, '▼ peggio') : h('span', { class: 'delta flat' }, '= uguale'));
 
   return h('section', { class: 'screen stats' },
     topbar('#/', 'Statistiche'),
     h('h2', { class: 'sec' }, cap(fmtMonth.format(now))),
     tiles,
+    h('a', { class: 'btn wide ghost', href: `#/riepilogo/mese/${todayISO()}`, style: 'margin:0 0 12px' }, icon('stats'), 'Riepilogo di settimana, mese e anno'),
     h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', {}, 'Giorni di allenamento a settimana'),
         streak ? h('span', { class: 'muted small' }, `${streak} ${streak === 1 ? 'settimana' : 'settimane'} di fila`) : null),
@@ -1045,7 +1056,7 @@ async function renderStats() {
         return h('a', { class: 'exrow', href: `#/esercizio/${r.exId}` },
           h('div', {}, h('strong', {}, ex.name, r.isPR ? h('span', { class: 'tag pr' }, 'record') : null),
             h('div', { class: 'muted small' }, `${shortDate(r.last.date)} · ${summarizeSets(r.last.sets, ex.mode)}`)),
-          trendEl(r.t, r.n > 1));
+          trendBadge(r.t, r.n > 1));
       })) : h('p', { class: 'muted small' }, 'Quando segnerai le serie in palestra o calisthenics, qui vedrai i progressi.')));
 }
 
@@ -1055,7 +1066,7 @@ async function renderExercise(exId) {
   const hst = history(all, exId);
   const kind = hst.some((s) => s.m.kind === 'weight') ? 'weight' : ex.mode === 'time' ? 'time' : 'reps';
   const options = kind === 'weight'
-    ? [['topKg', 'Peso massimo', 'kg', (m) => m.topKg, (m) => `${fmtKg(m.topKg)} × ${m.repsAtTop}`], ['volume', 'Volume', 'kg', (m) => m.volume, (m) => fmtKg0(m.volume)], ['topReps', 'Ripetizioni max', 'rip.', (m) => m.topReps, (m) => `${m.topReps} rip.`]]
+    ? [['topKg', 'Peso massimo', 'kg', (m) => m.topKg, (m) => `${fmtKg(m.topKg)} × ${m.repsAtTop}`], ...(hasOneRM(ex) && hst.some((s) => s.m.oneRM) ? [['oneRM', 'Massimale stimato', 'kg', (m) => m.oneRM, (m) => fmtKg(m.oneRM)]] : []), ['volume', 'Volume', 'kg', (m) => m.volume, (m) => fmtKg0(m.volume)], ['topReps', 'Ripetizioni max', 'rip.', (m) => m.topReps, (m) => `${m.topReps} rip.`]]
     : kind === 'time'
       ? [['top', 'Tempo massimo', 's', (m) => m.top, (m) => fmtSecs(m.top)], ['total', 'Tempo totale', 's', (m) => m.total, (m) => fmtSecs(m.total)]]
       : [['topReps', 'Ripetizioni max', 'rip.', (m) => m.topReps, (m) => `${m.topReps} rip.`], ['totalReps', 'Ripetizioni totali', 'rip.', (m) => m.totalReps, (m) => `${m.totalReps} rip.`]];
@@ -1065,7 +1076,7 @@ async function renderExercise(exId) {
   const draw = () => {
     const [, , unit, val, text] = options[sel];
     chips.replaceChildren(...options.map((o, i) => h('button', { class: 'chip' + (i === sel ? ' on' : ''), onclick: () => { sel = i; draw(); } }, o[1])));
-    const pts = hst.filter((s) => kind !== 'weight' || s.m.kind === 'weight' || options[sel][0] === 'topReps')
+    const pts = hst.filter((s) => (options[sel][0] !== 'oneRM' || s.m.oneRM) && (kind !== 'weight' || s.m.kind === 'weight' || options[sel][0] === 'topReps'))
       .map((s) => ({ x: parseISO(s.date).getTime(), y: val(s.m), date: s.date, text: text(s.m) }));
     chartBox.replaceChildren(lineChart(pts, unit));
   };
@@ -1089,6 +1100,7 @@ async function renderExercise(exId) {
     EXERCISES.some((x) => x.id === exId) ? h('a', { class: 'btn wide ghost', href: `#/scheda/${exId}`, style: 'margin:0 0 12px' }, icon('info'), 'Scheda: muscoli ed esecuzione') : null,
     hst.length ? [
       h('div', { class: 'card' }, chips, chartBox),
+      oneRMCard(ex, hst),
       h('h2', { class: 'sec' }, 'Record personali'),
       h('div', { class: 'tiles' }, recs),
       h('h2', { class: 'sec' }, 'Storico'),
@@ -1350,11 +1362,10 @@ async function renderInfo(exId) {
 }
 
 /* Muscoli allenati negli ultimi 7 giorni (serie: principali 1, secondari ½) */
-function muscleLoad(all) {
-  const from = addDays(todayISO(), -6);
+function muscleLoad(all, from = addDays(todayISO(), -6), to = todayISO()) {
   const load = {};
   for (const a of all) {
-    if (a.date < from || a.date > todayISO()) continue;
+    if (a.date < from || a.date > to) continue;
     for (const e of a.entries || []) {
       const ex = exById(e.ex);
       const n = workSets(e.sets, ex.mode).length;

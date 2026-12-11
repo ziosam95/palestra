@@ -365,3 +365,16 @@ button.setn { width: 32px; height: 36px; margin: 0 -2px 0 -4px; padding: 0; bord
 .stack .card.linked + .card.linked { border-radius: 0; }
 .ss-tag { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; font-weight: 700; color: var(--accent); }
 .ss-tag .icon { width: 15px; height: 15px; }
+
+/* Massimale stimato e riepiloghi */
+.onerm summary { cursor: pointer; }
+.onerm summary strong { color: var(--accent); }
+.pct { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.pct th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 600; }
+.pct th, .pct td { padding: 6px 4px; border-top: 1px solid var(--line); }
+.pct thead th { border-top: 0; }
+.seg.three { grid-template-columns: repeat(3, 1fr); margin-bottom: 8px; }
+.iconbtn:disabled { opacity: .3; }
+.exrow > .icon { width: 18px; color: var(--muted); }
+.row .btn { padding: 0 8px; }
+.tile .delta { white-space: normal; }
