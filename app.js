@@ -6,7 +6,7 @@
    ============================================================ */
 
 const DB_NAME = 'palestra';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const FULL_MAX = 1600;
 const THUMB = 360;
 const GOAL_KEY = 'palestra-goal';
@@ -71,10 +71,19 @@ function db() {
           d.createObjectStore('activities', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
           d.createObjectStore('photos', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
         }
-        // Le versioni future aggiungeranno qui le conversioni dei dati (if (e.oldVersion < 2) …)
+        // Dalla 2: schede salvate e peso corporeo. Si aggiungono solo archivi nuovi, i dati esistenti non si toccano.
+        if (e.oldVersion < 2) {
+          d.createObjectStore('plans', { keyPath: 'id' });
+          d.createObjectStore('weights', { keyPath: 'date' });
+        }
       };
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
+      r.onblocked = () => toast('Chiudi le altre finestre dell\'app per completare l\'aggiornamento');
+      r.onsuccess = () => {
+        // se un'altra finestra aggiorna l'archivio, questa si fa da parte invece di bloccarla
+        r.result.onversionchange = () => { r.result.close(); dbPromise = null; };
+        resolve(r.result);
+      };
+      r.onerror = () => { dbPromise = null; reject(r.error); };
     });
   }
   return dbPromise;
@@ -272,6 +281,7 @@ const ICONS = {
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 3h5"/></svg>',
   plate: '<svg viewBox="0 0 24 24"><path d="M2 12h3M19 12h3M10 12h4"/><rect x="7" y="5" width="3" height="14" rx="1"/><rect x="14" y="5" width="3" height="14" rx="1"/><path d="M5 8.5v7M19 8.5v7"/></svg>',
   link: '<svg viewBox="0 0 24 24"><path d="M9.5 14.5l5-5M11 7l1.5-1.5a3.9 3.9 0 0 1 6 6L17 13M13 17l-1.5 1.5a3.9 3.9 0 0 1-6-6L7 11"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6"/></svg>',
   start: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
@@ -322,6 +332,8 @@ async function route() {
     else if (hash === '#/statistiche') screen = await renderStats();
     else if ((m = hash.match(/^#\/esercizio\/([\w-]+)$/))) screen = await renderExercise(m[1]);
     else if ((m = hash.match(/^#\/scheda\/([\w-]+)$/))) screen = await renderInfo(m[1]);
+    else if (hash === '#/programmi') screen = await renderPlans();
+    else if ((m = hash.match(/^#\/programma\/([\w-]+)$/))) screen = await renderPlan(m[1]);
     else if (hash === '#/schede') screen = await renderInfoList();
     else if (hash === '#/impostazioni') screen = await renderSettings();
     else if (hash === '#/pin') screen = renderPinSetup('set');
@@ -483,7 +495,8 @@ function openSheet(build) {
   return close;
 }
 
-function openSportChooser(date) {
+async function openSportChooser(date) {
+  const plans = await getPlans();
   openSheet((sheet, close) => {
     const pick = async (s) => {
       close();
@@ -503,6 +516,7 @@ function openSportChooser(date) {
       sheet.replaceChildren(
         h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
         h('h2', { class: 'sheet-title' }, 'Che allenamento fai?'),
+        ...(plans.length ? [h('p', { class: 'sheet-sub' }, 'Dalle tue schede'), h('div', { class: 'chips' }, plans.map((p) => planChip(p, () => { close(); startPlan(p, date); })))] : []),
         h('p', { class: 'sheet-sub' }, 'Con esercizi e serie'),
         h('div', { class: 'chips' }, SPORTS.filter((s) => s.kind === 'strength').map(chip)),
         h('p', { class: 'sheet-sub' }, 'Sport e cardio (solo durata)'),
@@ -618,7 +632,8 @@ async function renderActivity(id) {
     tools.hidden = !(act.entries || []).length;
     if (!(act.entries || []).length) exWrap.append(h('p', { class: 'empty-box' }, 'Nessun esercizio: aggiungine qualcuno.'));
   };
-  tools.append(h('button', { class: 'btn', onclick: () => openWorkoutRecap(all, act) }, icon('stats'), 'Riepilogo'));
+  tools.append(h('button', { class: 'btn', onclick: () => openWorkoutRecap(all, act) }, icon('stats'), 'Riepilogo'),
+    h('button', { class: 'btn', onclick: () => openSavePlan(act) }, icon('plus'), 'Salva scheda'));
   drawEntries();
 
   const screen = h('section', { class: 'screen activity' + (sp.kind === 'strength' ? ' has-rest' : ''), style: `--sport:${sportColor(sp)}` },
@@ -647,7 +662,9 @@ async function renderPicker(id) {
   if (!act) { go('#/', true); return null; }
   const sp = sportById(act.sport);
   const all = await getAll('activities');
-  const inAct = new Set((act.entries || []).map((e) => e.ex));
+  act.entries ||= [];
+  const plans = await getPlans();
+  const inAct = new Set(act.entries.map((e) => e.ex));
   const selected = new Set();
   let query = '';
   let equipFilter = null;
@@ -749,6 +766,10 @@ async function renderPicker(id) {
   return h('section', { class: 'screen picker' },
     topbar(`#/attivita/${id}`, 'Scegli gli esercizi'),
     h('p', { class: 'muted subhead' }, `${sp.name} · ${shortDate(act.date)} · tocca quelli che farai`),
+    plans.length ? h('div', { class: 'block' }, h('h2', {}, 'Parti da una scheda'), h('div', { class: 'chips' }, plans.map((p) => planChip(p, async () => {
+      if (!addPlan(act, p, all)) { toast('Gli esercizi di questa scheda ci sono già'); return; }
+      await putRec('activities', act); go(`#/attivita/${id}`, true);
+    })))) : null,
     h('label', { class: 'search' }, icon('search'), search),
     equipChips,
     formBox,
@@ -1464,13 +1485,14 @@ async function readZip(file) {
 }
 
 async function exportBackup(progress) {
-  const [sports, exercises, activities, photos] = await Promise.all(['sports', 'exercises', 'activities', 'photos'].map((s) => getAll(s)));
+  const [sports, exercises, activities, photos, plans, weights] = await Promise.all(['sports', 'exercises', 'activities', 'photos', 'plans', 'weights'].map((s) => getAll(s)));
   const meta = {
     app: 'palestra', version: 1, exported: new Date().toISOString(), goal: weeklyGoal(),
     prefs: Object.fromEntries([REST_KEY, BAR_KEY].map((k) => [k, localStorage.getItem(k)]).filter(([, v]) => v)),
     sports,
     exercises: exercises.map(({ photo, ...x }) => (photo ? { ...x, photoFile: `esercizi/${x.id}.jpg` } : x)),
     activities: activities.map(({ id, ...a }) => a),
+    plans, weights,
     photos: photos.map((p) => ({ file: `foto/${p.date}_${p.id}.jpg`, date: p.date, created: p.created })),
   };
   const entries = [{ name: 'allenamenti.json', blob: new Blob([JSON.stringify(meta)], { type: 'application/json' }) }];
@@ -1505,6 +1527,10 @@ async function importBackup(file, progress) {
   const existing = await getAll('activities');
   const seen = new Set(existing.map((a) => `${a.date}|${a.created}`));
   let acts = 0, pics = 0;
+  const planIds = new Set((await getAll('plans')).map((p) => p.id));
+  for (const p of meta.plans || []) if (p.id && Array.isArray(p.entries) && !planIds.has(p.id)) await putRec('plans', p);
+  const weighed = new Set((await getAll('weights')).map((w) => w.date));
+  for (const w of meta.weights || []) if (isValidISO(w.date || '') && w.kg > 0 && !weighed.has(w.date)) await putRec('weights', w);
   for (const a of meta.activities || []) {
     if (!isValidISO(a.date) || seen.has(`${a.date}|${a.created}`)) continue;
     await addRec('activities', a); acts++;
@@ -1586,6 +1612,10 @@ async function renderSettings() {
         h('button', { class: 'iconbtn', 'aria-label': 'Un giorno in meno', onclick: () => setGoal(-1) }, '−'),
         goalVal, h('span', { class: 'muted' }, 'giorni'),
         h('button', { class: 'iconbtn', 'aria-label': 'Un giorno in più', onclick: () => setGoal(1) }, '+'))),
+    h('div', { class: 'block' },
+      h('h2', {}, 'Le mie schede'),
+      h('p', { class: 'muted' }, 'Allenamenti pronti, con esercizi e serie, da ripetere con un tocco.'),
+      h('a', { class: 'btn wide', href: '#/programmi' }, icon('check'), 'Apri le mie schede')),
     h('div', { class: 'block' },
       h('h2', {}, 'Bilanciere e dischi'),
       h('p', { class: 'muted' }, 'Servono al calcolatore: negli esercizi con bilanciere, tocca l\'icona dei dischi accanto al peso.'),

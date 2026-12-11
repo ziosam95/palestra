@@ -378,3 +378,9 @@ button.setn { width: 32px; height: 36px; margin: 0 -2px 0 -4px; padding: 0; bord
 .exrow > .icon { width: 18px; color: var(--muted); }
 .row .btn { padding: 0 8px; }
 .tile .delta { white-space: normal; }
+
+/* Schede salvate */
+.planrow { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.planrow .stepper { margin: 0; gap: 6px; white-space: nowrap; }
+.planrow .stepper .iconbtn { background: var(--bg); border: 1px solid var(--line); box-shadow: none; font-size: 20px; }
+.planselect { width: 100%; min-height: 48px; margin-top: 12px; padding: 0 14px; border-radius: 12px; border: 1.5px dashed var(--line); background: var(--bg); color: var(--accent); font-weight: 600; }
