@@ -332,6 +332,7 @@ async function route() {
     else if (hash === '#/statistiche') screen = await renderStats();
     else if ((m = hash.match(/^#\/esercizio\/([\w-]+)$/))) screen = await renderExercise(m[1]);
     else if ((m = hash.match(/^#\/scheda\/([\w-]+)$/))) screen = await renderInfo(m[1]);
+    else if (hash === '#/peso') screen = await renderWeight();
     else if (hash === '#/programmi') screen = await renderPlans();
     else if ((m = hash.match(/^#\/programma\/([\w-]+)$/))) screen = await renderPlan(m[1]);
     else if (hash === '#/schede') screen = await renderInfoList();
@@ -1060,6 +1061,7 @@ async function renderStats() {
     h('h2', { class: 'sec' }, cap(fmtMonth.format(now))),
     tiles,
     h('a', { class: 'btn wide ghost', href: `#/riepilogo/mese/${todayISO()}`, style: 'margin:0 0 12px' }, icon('stats'), 'Riepilogo di settimana, mese e anno'),
+    await weightCard(),
     h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', {}, 'Giorni di allenamento a settimana'),
         streak ? h('span', { class: 'muted small' }, `${streak} ${streak === 1 ? 'settimana' : 'settimane'} di fila`) : null),
