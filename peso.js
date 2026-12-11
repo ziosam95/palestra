@@ -37,8 +37,8 @@ async function renderWeight() {
       h('button', { class: 'chip' + (d === range ? ' on' : ''), 'aria-pressed': String(d === range), onclick: () => { range = d; draw(); } }, label)));
     body.replaceChildren(
       h('div', { class: 'tiles' },
-        recapTile('Ultimo peso', fmtKg(last.kg), h('span', { class: 'muted small' }, shortDate(last.date))),
-        recapTile('Media degli ultimi 7 giorni', fmtKg(average(week)), h('span', { class: 'muted small' }, monthAgo ? `${signedKg(last.kg - monthAgo.kg)} rispetto al ${shortDate(monthAgo.date)}` : week.length === 1 ? '1 misura' : `${week.length} misure`))),
+        recapTile('Ultimo peso', fmtKg(last.kg), h('span', { class: 'muted small' }, shortDate(last.date) + (monthAgo ? ` · ${signedKg(last.kg - monthAgo.kg)} rispetto al ${shortDate(monthAgo.date)}` : ''))),
+        recapTile('Media degli ultimi 7 giorni', fmtKg(average(week)), h('span', { class: 'muted small' }, week.length === 1 ? '1 misura' : `${week.length} misure`))),
       h('div', { class: 'card' }, chips, lineChart(shown.map((w) => ({ x: parseISO(w.date).getTime(), y: w.kg, date: w.date, text: fmtKg(w.kg) })), 'kg'),
         h('p', { class: 'muted small' }, 'Il peso cambia anche di 1–2 kg da un giorno all\'altro per acqua e cibo: guarda l\'andamento, non il singolo giorno.')),
       h('h2', { class: 'sec' }, 'Misure'),
