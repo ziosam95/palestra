@@ -401,3 +401,5 @@ button.setn { width: 32px; height: 36px; margin: 0 -2px 0 -4px; padding: 0; bord
 .rowbtn strong .icon { width: 16px; height: 16px; color: var(--accent); }
 .rowbtn .muted { white-space: nowrap; }
 .card .plain { margin: 0 0 6px; }
+
+.eqfilter + .eqfilter { margin-top: 4px; }

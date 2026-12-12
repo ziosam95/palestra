@@ -6,7 +6,7 @@
    ============================================================ */
 
 const DB_NAME = 'palestra';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const FULL_MAX = 1600;
 const THUMB = 360;
 const GOAL_KEY = 'palestra-goal';
@@ -75,6 +75,17 @@ function db() {
         if (e.oldVersion < 2) {
           d.createObjectStore('plans', { keyPath: 'id' });
           d.createObjectStore('weights', { keyPath: 'date' });
+        }
+        // Dalla 3: altri esercizi predefiniti. Se ne esiste già uno con lo stesso nome (anche creato da te) resta il tuo.
+        if (e.oldVersion < 3) {
+          const ex = r.transaction.objectStore('exercises');
+          ex.getAll().onsuccess = (ev) => {
+            const names = new Set(ev.target.result.map((x) => x.name.trim().toLowerCase()));
+            MORE_EXERCISES.forEach(([raw, group], i) => {
+              const name = raw.replace('*', '');
+              if (!names.has(name.toLowerCase())) ex.put({ id: slug(name), name, group, mode: raw.endsWith('*') ? 'time' : 'reps', order: 1000 + i, builtin: true });
+            });
+          };
         }
       };
       r.onblocked = () => toast('Chiudi le altre finestre dell\'app per completare l\'aggiornamento');
@@ -665,6 +676,15 @@ async function renderActivity(id) {
 
 /* ---------- Schermata: scelta esercizi ---------- */
 
+// Riga di pulsanti per filtrare gli esercizi per gruppo muscolare
+function groupChips(groups, onPick) {
+  let cur = null;
+  const box = h('div', { class: 'chips small-chips eqfilter', role: 'group', 'aria-label': 'Filtra per gruppo' });
+  const draw = () => box.replaceChildren(...[null, ...groups].map((g) => h('button', { class: 'chip' + (g === cur ? ' on' : ''), 'aria-pressed': String(g === cur), onclick: () => { cur = g; draw(); onPick(g); } }, g || 'Tutti i gruppi')));
+  draw();
+  return box;
+}
+
 async function renderPicker(id) {
   const act = await getOne('activities', id);
   if (!act) { go('#/', true); return null; }
@@ -675,7 +695,7 @@ async function renderPicker(id) {
   const inAct = new Set(act.entries.map((e) => e.ex));
   const selected = new Set();
   let query = '';
-  let equipFilter = null;
+  let equipFilter = null, groupFilter = null;
 
   // Usati di recente (più recenti prima)
   const lastUse = new Map();
@@ -716,7 +736,7 @@ async function renderPicker(id) {
 
   const draw = () => {
     const q = query.trim().toLowerCase();
-    const match = (ex) => (!q || ex.name.toLowerCase().includes(q) || ex.group.toLowerCase().includes(q)) && (!equipFilter || exEquip(ex) === equipFilter);
+    const match = (ex) => (!q || ex.name.toLowerCase().includes(q) || ex.group.toLowerCase().includes(q)) && (!groupFilter || ex.group === groupFilter) && (!equipFilter || exEquip(ex) === equipFilter);
     const parts = [];
     const rec = recent.map(exById).filter(match);
     if (!q && rec.length) parts.push(h('h3', {}, 'Usati di recente'), rec.map(item));
@@ -724,7 +744,7 @@ async function renderPicker(id) {
       const items = EXERCISES.filter((ex) => ex.group === g && match(ex));
       if (items.length) parts.push(h('h3', {}, g), items.map(item));
     }
-    if (!EXERCISES.some(match)) parts.push(h('p', { class: 'empty-box' }, q ? `Nessun esercizio trovato per "${query.trim()}".` : 'Nessun esercizio con questa attrezzatura.'));
+    if (!EXERCISES.some(match)) parts.push(h('p', { class: 'empty-box' }, q ? `Nessun esercizio trovato per "${query.trim()}".` : 'Nessun esercizio con questi filtri.'));
     list.replaceChildren(...parts.flat());
   };
 
@@ -779,6 +799,7 @@ async function renderPicker(id) {
       await putRec('activities', act); go(`#/attivita/${id}`, true);
     })))) : null,
     h('label', { class: 'search' }, icon('search'), search),
+    groupChips(groupOrder, (g) => { groupFilter = g; draw(); }),
     equipChips,
     formBox,
     list,
@@ -1222,7 +1243,7 @@ function infoContent(ex, { page = false } = {}) {
       credit ? h('figcaption', { class: 'credit' }, `${credit.text} · ${credit.license} · `,
         h('a', { href: credit.url, target: '_blank', rel: 'noopener' }, 'fonte')) : null));
   } else if (!ex.photo) {
-    out.push(h('p', { class: 'muted small noimg' }, info.custom ? 'Puoi aggiungere una tua foto del movimento qui sotto.' : 'Per questo esercizio non ho trovato un\'immagine libera di buona qualità: guarda la sagoma dei muscoli e il video.'));
+    out.push(h('p', { class: 'muted small noimg' }, info.custom ? 'Puoi aggiungere una tua foto del movimento qui sotto.' : 'Per questo esercizio non c\'è un\'immagine: guarda la sagoma dei muscoli e il video.'));
   }
 
   // Attrezzatura e gruppo
@@ -1360,13 +1381,13 @@ function openInfoSheet(ex) {
 }
 
 async function renderInfoList() {
-  let equipFilter = null, query = '';
+  let equipFilter = null, groupFilter = null, query = '';
   const list = h('div', { class: 'picklist' });
   const draw = () => {
     const q = query.trim().toLowerCase();
     const parts = [];
     for (const g of GROUPS) {
-      const items = EXERCISES.filter((ex) => ex.group === g && (!q || ex.name.toLowerCase().includes(q)) && (!equipFilter || exEquip(ex) === equipFilter));
+      const items = EXERCISES.filter((ex) => ex.group === g && (!groupFilter || g === groupFilter) && (!q || ex.name.toLowerCase().includes(q)) && (!equipFilter || exEquip(ex) === equipFilter));
       if (items.length) parts.push(h('h3', {}, g), items.map((ex) => {
         const i = exInfo(ex);
         return h('a', { class: 'pick', href: `#/scheda/${ex.id}` },
@@ -1384,7 +1405,7 @@ async function renderInfoList() {
   return h('section', { class: 'screen picker' },
     topbar('#/impostazioni', 'Schede degli esercizi'),
     h('label', { class: 'search' }, icon('search'), h('input', { type: 'search', placeholder: 'Cerca esercizio…', 'aria-label': 'Cerca esercizio', oninput: (e) => { query = e.target.value; draw(); } })),
-    chips, list);
+    groupChips(GROUPS, (g) => { groupFilter = g; draw(); }), chips, list);
 }
 
 async function renderInfo(exId) {
