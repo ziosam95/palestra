@@ -334,6 +334,8 @@ async function route() {
     else if ((m = hash.match(/^#\/esercizio\/([\w-]+)$/))) screen = await renderExercise(m[1]);
     else if ((m = hash.match(/^#\/scheda\/([\w-]+)$/))) screen = await renderInfo(m[1]);
     else if (hash === '#/peso') screen = await renderWeight();
+    else if (hash === '#/pronti') screen = await renderReady();
+    else if ((m = hash.match(/^#\/pronti\/([\w-]+)$/))) screen = await renderReadyProgram(m[1]);
     else if (hash === '#/programmi') screen = await renderPlans();
     else if ((m = hash.match(/^#\/programma\/([\w-]+)$/))) screen = await renderPlan(m[1]);
     else if (hash === '#/schede') screen = await renderInfoList();
@@ -499,6 +501,8 @@ function openSheet(build) {
 
 async function openSportChooser(date) {
   const plans = await getPlans();
+  const next = nextPlanIds(plans, await getAll('activities'));
+  plans.sort((a, b) => next.has(b.id) - next.has(a.id));   // prima le prossime dei programmi
   openSheet((sheet, close) => {
     const pick = async (s) => {
       close();
@@ -518,7 +522,8 @@ async function openSportChooser(date) {
       sheet.replaceChildren(
         h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
         h('h2', { class: 'sheet-title' }, 'Che allenamento fai?'),
-        ...(plans.length ? [h('p', { class: 'sheet-sub' }, 'Dalle tue schede'), h('div', { class: 'chips' }, plans.map((p) => planChip(p, () => { close(); startPlan(p, date); })))] : []),
+        ...(plans.length ? [h('p', { class: 'sheet-sub' }, 'Dalle tue schede'), h('div', { class: 'chips' }, plans.map((p) => planChip(p, () => { close(); startPlan(p, date); }, next.has(p.id))))] : []),
+        h('button', { class: 'btn wide ghost', onclick: () => { close(); go('#/pronti'); } }, icon('search'), 'Non sai cosa fare? Programmi pronti'),
         h('p', { class: 'sheet-sub' }, 'Con esercizi e serie'),
         h('div', { class: 'chips' }, SPORTS.filter((s) => s.kind === 'strength').map(chip)),
         h('p', { class: 'sheet-sub' }, 'Sport e cardio (solo durata)'),
@@ -613,7 +618,7 @@ async function renderActivity(id) {
       return h('div', { class: 'card exercise' + (superset ? ' superset' : '') + (linked ? ' linked' : '') },
         superset ? h('div', { class: 'ss-tag' }, icon('link'), superset) : null,
         h('div', { class: 'ex-head' },
-          h('button', { class: 'ex-title', onclick: () => openInfoSheet(ex) }, h('strong', {}, ex.name, icon('info')), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : ''))),
+          h('button', { class: 'ex-title', onclick: () => openInfoSheet(ex) }, h('strong', {}, ex.name, icon('info')), h('div', { class: 'muted small' }, ex.group + (timeMode ? ' · a tempo' : '') + (entry.range ? ` · obiettivo ${entry.range.join('–')} ${timeMode ? 's' : 'rip.'}` : ''))),
           h('button', { class: 'iconbtn sm', 'aria-label': `Sostituisci ${ex.name}`, onclick: () => openSwapSheet(act, ei, all, () => { changed(); drawEntries(); }) }, icon('swap')),
           h('button', { class: 'iconbtn sm', 'aria-label': `Togli ${ex.name}`, onclick: () => {
             if (filled(entry.sets, ex.mode).length && !confirm(`Togliere "${ex.name}" da questo allenamento?`)) return;

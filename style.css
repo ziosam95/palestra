@@ -390,3 +390,14 @@ button.setn { width: 32px; height: 36px; margin: 0 -2px 0 -4px; padding: 0; bord
 .alts .pick { background: var(--bg); }
 .pick > .icon { width: 18px; color: var(--muted); }
 .exercise .ex-head { gap: 2px; }
+
+/* Programmi pronti */
+.ready-best { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 0; }
+.ready-best div { display: flex; flex-direction: column; }
+.ready-best strong { font: 700 19px var(--display); }
+.act-head .tag { margin-left: 0; }
+.rowbtn { width: 100%; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; cursor: pointer; }
+.rowbtn strong { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.rowbtn strong .icon { width: 16px; height: 16px; color: var(--accent); }
+.rowbtn .muted { white-space: nowrap; }
+.card .plain { margin: 0 0 6px; }

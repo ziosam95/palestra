@@ -285,7 +285,8 @@ function openPlateSheet(kg, onUse) {
 // Servono due sessioni simili; se l'ultima è andata peggio, o è lontana, si ripete senza aumentare.
 const PROG = { reps: 12, repsBigJump: 15, restart: 8, bodyReps: 20, secs: 120, pauseDays: 30 };
 
-function suggestNext(all, ex, act) {
+// `range` = [minimo, massimo] della scheda, se l'esercizio viene da un programma: sostituisce i valori generali.
+function suggestNext(all, ex, act, range = null) {
   if (act.date < todayISO()) return null;      // niente consigli sugli allenamenti passati
   const [prev, last] = sessionsBefore(all, ex.id, act).slice(-2);
   if (!last || prev.m.kind !== last.m.kind) return null;
@@ -297,9 +298,10 @@ function suggestNext(all, ex, act) {
 
   if (last.m.kind === 'time') {
     const low = Math.min(...sets.map((s) => s.secs));
-    if (low >= PROG.secs) return result(`Tieni già ${fmtSecs(PROG.secs)} in ogni serie: più che il tempo, conviene provare una variante più difficile.`, null);
+    const goal = range?.[1] ?? PROG.secs;
+    if (low >= goal) return result(`Tieni già ${fmtSecs(goal)} in ogni serie: più che il tempo, conviene provare una variante più difficile.`, null);
     return result('Hai tenuto il ritmo nelle ultime due volte: prova 5 secondi in più nelle serie più brevi.',
-      sets.map((s) => ({ ...s, secs: Math.max(s.secs, low + 5) })));
+      sets.map((s) => ({ ...s, secs: Math.max(s.secs, Math.min(goal, low + 5)) })));
   }
 
   // Contano le serie col peso più alto; le altre (piramidi, drop set) restano come sono.
@@ -310,7 +312,8 @@ function suggestNext(all, ex, act) {
   const oneMore = () => sets.map((s) => (isTop(s) ? { ...s, reps: Math.max(s.reps, low + 1) } : s));
 
   if (last.m.kind === 'reps') {
-    if (low >= PROG.bodyReps) return result(`Fai già ${PROG.bodyReps} ripetizioni in ogni serie: conviene provare una variante più difficile.`, null);
+    const goal = range?.[1] ?? PROG.bodyReps;
+    if (low >= goal) return result(`Fai già ${goal} ripetizioni in ogni serie: conviene provare una variante più difficile.`, null);
     return result('Hai tenuto il ritmo nelle ultime due volte: prova 1 ripetizione in più nelle serie più basse.', oneMore());
   }
 
@@ -318,10 +321,12 @@ function suggestNext(all, ex, act) {
   const plates = barPref().plates;
   const step = eq === 'manubri' ? 2 : eq === 'bilanciere' && plates.length ? Math.min(...plates) * 2 : 2.5;
   // se lo scatto di peso è grande rispetto al carico, servono più ripetizioni prima di salire
-  const goal = eq !== 'corpo' && step / last.m.topKg > 0.1 ? PROG.repsBigJump : PROG.reps;
+  const bigJump = eq !== 'corpo' && step / last.m.topKg > 0.1;
+  const goal = (range?.[1] ?? PROG.reps) + (bigJump ? PROG.repsBigJump - PROG.reps : 0);
+  const restart = range?.[0] ?? PROG.restart;
   if (low >= goal) {
-    return result(`Hai fatto almeno ${goal} ripetizioni in tutte le serie più pesanti: prova ${nfKg.format(step)} kg in più, ripartendo da ${PROG.restart} ripetizioni.`,
-      sets.map((s) => (isTop(s) ? { ...s, kg: s.kg + step, reps: PROG.restart } : s)));
+    return result(`Hai fatto almeno ${goal} ripetizioni in tutte le serie più pesanti: prova ${nfKg.format(step)} kg in più, ripartendo da ${restart} ripetizioni.`,
+      sets.map((s) => (isTop(s) ? { ...s, kg: s.kg + step, reps: restart } : s)));
   }
   return result(`Stesso peso, 1 ripetizione in più nelle serie più basse: il peso si aumenta quando arrivi a ${goal} in tutte.`, oneMore());
 }
@@ -338,7 +343,7 @@ function applySuggestion(sets, proposed) {
 
 const suggestUndo = new WeakMap();   // allenamento aperto → serie prima del tocco, per poter annullare
 function suggestionBlock(all, ex, act, entry, refresh) {
-  const sug = suggestNext(all, ex, act);
+  const sug = suggestNext(all, ex, act, entry.range);
   if (!sug) return null;
   const sameSets = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const set = (sets) => { entry.sets = sets; refresh(); };

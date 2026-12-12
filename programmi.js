@@ -7,10 +7,10 @@
    ============================================================ */
 
 const getPlans = async () => (await getAll('plans')).sort((a, b) => a.name.localeCompare(b.name, 'it'));
-const cloneEntry = (e) => ({ ex: e.ex, sets: e.sets.map(cloneSet), ...(e.ss != null ? { ss: e.ss } : {}) });
+const cloneEntry = (e) => ({ ex: e.ex, sets: e.sets.map(cloneSet), ...(e.ss != null ? { ss: e.ss } : {}), ...(e.range ? { range: [...e.range] } : {}) });
 const planText = (p) => p.entries.length ? p.entries.map((e) => exById(e.ex).name).join(' · ') : 'Ancora nessun esercizio';
 
-// Serie da fare secondo la scheda: ripetizioni e tipi dalla scheda, peso dall'ultima volta (se c'è).
+// Serie da fare secondo la scheda: numero, tipi e ripetizioni dalla scheda, peso dall'ultima volta (se c'è).
 function planEntries(plan, all, act) {
   return plan.entries.map((e) => {
     const out = cloneEntry(e);
@@ -18,7 +18,11 @@ function planEntries(plan, all, act) {
     if (last) {
       for (const warm of [true, false]) {
         const old = last.sets.filter((s) => isWarmup(s) === warm);
-        if (old.length) out.sets.filter((s) => isWarmup(s) === warm).forEach((s, i) => { s.kg = (old[i] || old[old.length - 1]).kg ?? s.kg; });
+        if (old.length) out.sets.filter((s) => isWarmup(s) === warm).forEach((s, i) => {
+          const o = old[i] || old[old.length - 1];
+          s.kg = o.kg ?? s.kg;
+          if (e.range) { s.reps = o.reps ?? s.reps; s.secs = o.secs ?? s.secs; }   // nei programmi si riparte da dove si era arrivati
+        });
       }
     }
     return out;
@@ -31,6 +35,10 @@ function addPlan(act, plan, all) {
   const add = planEntries(plan, all, act).filter((e) => !have.has(e.ex));
   add.forEach((e) => { if (e.ss != null) e.ss += base; });
   act.entries.push(...add);
+  if (add.length) {
+    act.plan ??= plan.id;                                           // serve a sapere qual è la prossima del programma
+    if (plan.rest) writePref(REST_KEY, { ...restPref(), last: plan.rest });   // timer già sulla durata consigliata
+  }
   tidySupersets(act.entries);
   return add.length;
 }
@@ -41,7 +49,7 @@ async function startPlan(plan, date) {
   go(`#/attivita/${await addRec('activities', act)}`);
 }
 
-const planChip = (p, onclick) => h('button', { class: 'chip', onclick }, h('span', { class: 'dot', style: `background:${sportColor(sportById(p.sport))}` }), p.name);
+const planChip = (p, onclick, next = false) => h('button', { class: 'chip', onclick }, h('span', { class: 'dot', style: `background:${sportColor(sportById(p.sport))}` }), p.name, next ? h('span', { class: 'tag' }, 'prossima') : null);
 
 async function openSavePlan(act) {
   const plans = await getPlans();
@@ -72,6 +80,7 @@ async function openSavePlan(act) {
 
 async function renderPlans() {
   const plans = await getPlans();
+  const next = nextPlanIds(plans, await getAll('activities'));
   const create = async () => {
     const strength = SPORTS.filter((s) => s.kind === 'strength');
     const p = { id: 'sc-' + Date.now(), name: 'Nuova scheda', sport: strength[0]?.id || 'palestra', entries: [], created: Date.now() };
@@ -81,10 +90,11 @@ async function renderPlans() {
     topbar('#/impostazioni', 'Le mie schede'),
     h('p', { class: 'muted subhead' }, 'Allenamenti pronti da ripetere'),
     plans.length ? h('div', { class: 'stack' }, plans.map((p) => h('a', { class: 'card act', href: `#/programma/${p.id}`, style: `--sport:${sportColor(sportById(p.sport))}` },
-      h('div', { class: 'act-head' }, h('strong', {}, p.name), icon('next')),
+      h('div', { class: 'act-head' }, h('strong', {}, p.name), next.has(p.id) ? h('span', { class: 'tag pr' }, 'prossima') : null, icon('next')),
       h('div', { class: 'muted small' }, planText(p)))))
       : h('p', { class: 'empty-box' }, 'Non hai ancora schede. Creane una qui, oppure apri un allenamento e tocca "Salva come scheda".'),
-    h('button', { class: 'btn primary wide', onclick: create }, icon('plus'), 'Nuova scheda'));
+    h('button', { class: 'btn primary wide', onclick: create }, icon('plus'), 'Nuova scheda'),
+    h('a', { class: 'btn wide ghost', href: '#/pronti' }, icon('search'), 'Programmi già pronti'));
 }
 
 async function renderPlan(id) {
@@ -130,7 +140,7 @@ async function renderPlan(id) {
             h('span', {}, h('strong', {}, work().length), ' serie'),
             h('button', { class: 'iconbtn sm', 'aria-label': 'Una serie in più', onclick: () => setCount(work().length + 1) }, '+')),
           h('label', { class: 'field' }, h('input', { type: 'text', inputmode: 'numeric', value: same ? work()[0]?.[key] ?? '' : '', placeholder: same ? '—' : 'miste', 'aria-label': `${ex.name}: ${key === 'secs' ? 'secondi' : 'ripetizioni'} per serie`,
-            oninput: (ev) => { const n = num(ev.target.value); if (n == null && !same) return; work().forEach((s) => { s[key] = n; }); changed(); } }), h('span', {}, key === 'secs' ? 's' : 'rip.'))));
+            oninput: (ev) => { const n = num(ev.target.value); if (n == null && !same) return; work().forEach((s) => { s[key] = n; }); if (e.range && (n < e.range[0] || n > e.range[1])) delete e.range; changed(); } }), h('span', {}, key === 'secs' ? 's' : 'rip.'))));
     }));
     if (!plan.entries.length) list.append(h('p', { class: 'empty-box' }, 'Aggiungi il primo esercizio qui sotto.'));
     drawSelect();
